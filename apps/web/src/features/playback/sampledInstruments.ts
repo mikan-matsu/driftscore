@@ -13,7 +13,7 @@ import { Soundfont, SplendidGrandPiano, type Smplr } from "smplr";
  * of re-downloading the same samples per chair.
  *
  * "lead" (a generic placeholder melody voice used when no real melodic
- * instrument exists, e.g. pianoTrio) has no real-instrument identity to
+ * instrument exists, e.g. comboQuartet) has no real-instrument identity to
  * match — mapped to violin as a flexible, pleasant default. "guitar" moves
  * here too (off the old PluckSynth physical model) for consistency with
  * every other instrument now being sample-based; TAB notation is unaffected
@@ -115,14 +115,22 @@ function getAudioContext(Tone: typeof import("tone")): BaseAudioContext {
   return Tone.getContext().rawContext as unknown as BaseAudioContext;
 }
 
-// SplendidGrandPiano's recordings sit noticeably louder in the mix than the
-// GM soundfont instruments at the same nominal `volume`/note velocity — user
-// feedback (2026-09-28): "ピアノの音がデカすぎる" (piano's too loud) on a
-// small combo where it's just a comping role, not the melody. Every other
-// instrument uses smplr's default (100); piano alone is scaled down here
-// rather than touching per-note velocity (which also drives dynamics/swing
-// feel elsewhere) or the mix as a whole.
-const PIANO_VOLUME = 70;
+// Was 70 (2026-09-28 fix for "ピアノの音がデカすぎる" — SplendidGrandPiano's
+// recordings sit noticeably louder than the GM soundfont instruments at the
+// same nominal volume). A SEPARATE fix five days later (2026-10-03,
+// HARMONY_GAIN in playArrangement.ts, repeatedly lowered for "harmony/
+// accompaniment too loud") then attenuated every comping-role instrument's
+// per-note gain too — including piano, which was already quietened here.
+// The two fixes stacked without either session being aware of the other,
+// landing piano at roughly 70/127 (this file) × a harmony-role gain tuned
+// assuming instruments at smplr's default 100 — user-confirmed (2026-10-03)
+// as now "too quiet", not inaudible. Restored to smplr's default (100, same
+// as every other instrument) so HARMONY_GAIN alone is the single source of
+// truth for comping-role loudness; if piano specifically still reads as too
+// loud/quiet relative to the others after this, re-tune HARMONY_GAIN itself
+// (shared across all comping instruments) rather than reintroducing a
+// second, piano-only knob that can silently double up again.
+const PIANO_VOLUME = 100;
 
 function loadOne(Tone: typeof import("tone"), gmName: string, kit: string): CachedInstrument {
   const cacheKey = `${kit}/${gmName}`;

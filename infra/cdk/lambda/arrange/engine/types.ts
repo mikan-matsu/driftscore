@@ -43,9 +43,13 @@ export interface ArrangementPart {
   transposeSemitones: number;
   polyphonic: boolean;
   melody: Melody;
-  /** A second, independent rhythmic voice on the same staff — percussion only:
-   * `melody` carries the up-stem voice (hihat/snare/toms), this carries the
-   * down-stem voice (kick), the standard convention for drum notation. */
+  /** A second, independent voice sharing the same one-staff part (stem-up in
+   * `melody`, stem-down here) rather than a separate ArrangementPart — used
+   * for percussion (up-stem hihat/snare/toms, down-stem kick, the standard
+   * drum-notation convention) and for the real-piano-trio preset's piano
+   * part (up-stem embellished melody, down-stem self-comping chords — see
+   * assignRoles.ts's selfCompingVoice, a lead-sheet/"cocktail piano" style
+   * single-staff reduction, not a full two-staff grand staff). */
   secondaryVoice?: Melody;
 }
 

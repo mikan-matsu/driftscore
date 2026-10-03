@@ -2,7 +2,7 @@ import { INSTRUMENTS, type InstrumentDef } from "./instruments";
 
 /**
  * Explicit doubling/section structure for a large ensemble, where the
- * pianoTrio-style "one melody instrument + one bass instrument + everything
+ * small-preset-style "one melody instrument + one bass instrument + everything
  * else is one flat harmony stack" model (assignRoles.ts's default path)
  * breaks down — a dozen-plus wind/brass parts need several instruments
  * doubling the same melody or bass line in their own register, and several
@@ -31,10 +31,30 @@ export interface EnsemblePreset {
 }
 
 export const ENSEMBLE_PRESETS: Record<string, EnsemblePreset> = {
+  // What this preset used to BE called "Piano Trio" — a dedicated "lead"
+  // melody instrument plus a separately-comping piano is actually a combo
+  // (4 musicians: lead + piano + bass + drums), not a real piano trio (a
+  // real one has no separate melody player at all — see `pianoTrio` below
+  // and CLAUDE.md's domain know-how). Kept as its own preset under an
+  // honest name rather than removed — it's still a legitimate, useful
+  // small-combo sound, just not what "piano trio" means.
+  comboQuartet: {
+    id: "comboQuartet",
+    name: "Combo",
+    instruments: [INSTRUMENTS.lead, INSTRUMENTS.piano, INSTRUMENTS.electricBass],
+  },
+  // A real piano trio: piano + bass + drums, no separate melody instrument.
+  // `pickMelodyInstrument` (assignRoles.ts) falls back to `ensemble[0]` when
+  // no instrument has roleAffinity "melody" — piano listed first makes it
+  // the melody instrument automatically, no `layout` needed. Since it's then
+  // the only chordal instrument left with nobody to comp, assignRoles.ts's
+  // selfCompingVoice gives it a second, independent comping voice on its own
+  // staff (secondaryVoice) — one pianist genuinely playing both the tune and
+  // the chords, the way a real piano trio works.
   pianoTrio: {
     id: "pianoTrio",
     name: "Piano Trio",
-    instruments: [INSTRUMENTS.lead, INSTRUMENTS.piano, INSTRUMENTS.electricBass],
+    instruments: [INSTRUMENTS.piano, INSTRUMENTS.electricBass],
   },
   woodwindQuartet: {
     id: "woodwindQuartet",
@@ -109,4 +129,4 @@ export const ENSEMBLE_PRESETS: Record<string, EnsemblePreset> = {
   },
 };
 
-export const DEFAULT_ENSEMBLE_ID = "pianoTrio";
+export const DEFAULT_ENSEMBLE_ID = "comboQuartet";

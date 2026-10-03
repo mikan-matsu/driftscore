@@ -43,7 +43,7 @@ const TWINKLE: Melody = repeatMelody(
 );
 
 const GENRES: Genre[] = ["jazz", "rock", "classical", "samba", "funk"];
-const ENSEMBLES = ["pianoTrio", "woodwindQuartet", "clarinetGuitarBass", "brassQuintet", "windBand"];
+const ENSEMBLES = ["comboQuartet", "pianoTrio", "woodwindQuartet", "clarinetGuitarBass", "brassQuintet", "windBand"];
 const SONG_FORMS = ["theme", "full"] as const;
 
 describe("validateArrangement — mechanical sanity checks across the generation matrix", () => {
@@ -117,7 +117,8 @@ describe("validateArrangement — mechanical sanity checks across the generation
  * genuinely lack any valid inversion for a given pitch class, and a longer
  * sustained melody note (more likely once solo.ts started mixing in half/
  * whole notes for phrasing variety) makes that squeeze more common, not
- * less. pianoTrio's wide range keeps it at zero in practice; guitar's
+ * less. comboQuartet's and pianoTrio's piano (by far the widest technical
+ * range of anything in these presets) keeps it at zero in practice; guitar's
  * narrower one doesn't.
  *
  * woodwindQuartet and brassQuintet split the same chord across several
@@ -129,8 +130,8 @@ describe("validateArrangement — mechanical sanity checks across the generation
  * None of this is a silent regression allowance: every ceiling below is
  * today's actual measured count (with headroom for the run-to-run variance
  * that embellishMelody's/solo.ts's probabilistic choices introduce), so a
- * real regression (an order-of-magnitude jump, or pianoTrio itself breaking)
- * still fails the build.
+ * real regression (an order-of-magnitude jump, or comboQuartet/pianoTrio
+ * itself breaking) still fails the build.
  */
 function findRegisterCrossings(arrangement: ReturnType<typeof generateArrangement>) {
   const melodyPart = arrangement.parts.find((p) => p.id === arrangement.melodyPartId)!;
@@ -145,9 +146,8 @@ function findRegisterCrossings(arrangement: ReturnType<typeof generateArrangemen
   const preset = ENSEMBLE_PRESETS[arrangement.ensembleId];
   const melodyDoublers = new Set(preset?.layout?.melodyDoublers ?? []);
   const crossings: { part: string; accompPitch: number; melodyPitch: number; at: number }[] = [];
-  for (const part of arrangement.parts) {
-    if (part.id === melodyPart.id || part.clef === "percussion" || melodyDoublers.has(part.id)) continue;
-    for (const note of part.melody.notes) {
+  const checkVoice = (part: (typeof arrangement.parts)[number], voiceNotes: typeof melodyPart.melody.notes) => {
+    for (const note of voiceNotes) {
       const maxPitch = Math.max(...(note.pitches ?? [note.pitch]));
       const overlapping = melodyPart.melody.notes.filter(
         (m) => m.start < note.start + note.duration && note.start < m.start + m.duration,
@@ -156,17 +156,35 @@ function findRegisterCrossings(arrangement: ReturnType<typeof generateArrangemen
         if (maxPitch >= m.pitch) crossings.push({ part: part.name, accompPitch: maxPitch, melodyPitch: m.pitch, at: note.start });
       }
     }
+  };
+  for (const part of arrangement.parts) {
+    if (part.clef === "percussion") continue;
+    // The melody part's OWN primary voice is the melody itself — never a
+    // crossing against itself — but a part's secondaryVoice (the real-
+    // piano-trio preset's self-comping piano, see assignRoles.ts) is always
+    // real accompaniment material and must be checked even when it shares
+    // the melody part's own id, which the old "skip the whole melody part"
+    // check would have silently missed.
+    if (part.id !== melodyPart.id && !melodyDoublers.has(part.id)) checkVoice(part, part.melody.notes);
+    if (part.secondaryVoice) checkVoice(part, part.secondaryVoice.notes);
   }
   return crossings;
 }
 
 describe("register overlap between melody and accompaniment", () => {
-  // pianoTrio's comping instrument (piano) has by far the widest technical
+  // comboQuartet's comping instrument (piano) has by far the widest technical
   // range of anything in these presets — measured at zero crossings across
   // hundreds of runs (5 samples x 4 genres, this melody) even after solo.ts
-  // started mixing in long/rest-containing patterns. Everything else below
-  // still has real, reproducible crossings and is tracked as a known gap.
-  const ZERO_TOLERANCE_ENSEMBLES = ["pianoTrio"];
+  // started mixing in long/rest-containing patterns. pianoTrio (the real
+  // piano trio — see ensembles.ts and assignRoles.ts's selfCompingVoice)
+  // reuses the exact same bar-bounded renderChordsPart call for its own
+  // self-comping secondaryVoice, just checked against both the melody it
+  // shares a part with AND the bass (findRegisterCrossings checks
+  // secondaryVoice separately from primary-voice id matching, specifically
+  // so this wasn't silently unchecked) — measured at zero crossings across
+  // 20 runs x 5 genres before adding it here. Everything else below still
+  // has real, reproducible crossings and is tracked as a known gap.
+  const ZERO_TOLERANCE_ENSEMBLES = ["comboQuartet", "pianoTrio"];
   // Headroom (~1.5-2x) above counts measured across 5 runs x this melody per
   // combo, to absorb ordinary run-to-run variance (embellishMelody's/
   // solo.ts's choices are probabilistic) without being flaky, while still

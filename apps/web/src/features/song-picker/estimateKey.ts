@@ -1,7 +1,5 @@
 import type { Melody } from "@/features/piano-roll";
-import { estimateKey } from "@/features/score-viewer/keySpelling";
-
-const PITCH_CLASS_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+import { durMollLabel, estimateKey } from "@/features/score-viewer/keySpelling";
 
 /**
  * dur/moll label (e.g. "Cdur"/"amoll" — this project's Japanese-music-
@@ -16,6 +14,5 @@ const PITCH_CLASS_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A",
  * after the user drags a note's pitch in the preview editor.
  */
 export function estimateKeyLabel(melody: Melody): string {
-  const key = estimateKey(melody);
-  return `${PITCH_CLASS_NAMES[key.root]}${key.isMinor ? "moll" : "dur"}`;
+  return durMollLabel(estimateKey(melody));
 }

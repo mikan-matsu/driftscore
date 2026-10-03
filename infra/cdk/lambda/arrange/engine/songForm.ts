@@ -1,7 +1,14 @@
+import { foldToRange } from "./assignRoles";
 import { MAJOR_DEGREES, MAJOR_QUALITIES, MINOR_DEGREES, MINOR_QUALITIES } from "./chordProgression";
 import type { EstimatedKey } from "./keyEstimation";
 import { renderSolo } from "./solo";
 import type { ChordSymbol, Genre, Melody, Note, Section, SectionKind } from "./types";
+
+// How far a solo chorus may roam from its own starting pitch before being
+// folded back — a full octave either way, generous enough that the
+// nearest-octave voice-leading inside renderSolo rarely triggers it, but a
+// hard backstop against unbounded drift (see the soloNotes call site below).
+const SOLO_DRIFT_SEMITONES = 12;
 
 const MIN_TOTAL_BARS = 50;
 
@@ -155,7 +162,28 @@ export function buildSongForm(
     // line — without this, every chorus of a multi-lap solo was note-for-note
     // the same phrase (renderSolo always starts its bar-pattern cycle at
     // index 0 otherwise).
-    const soloNotes = renderSolo(themeChords, beatsPerBar, genreUsesSeventh, soloStartPitch, lap * 7);
+    // renderSolo's own doc comment defers all range folding to the caller
+    // (assignRoles' pickIdiomaticOctaveShift, applied once to the WHOLE
+    // piece) — fine for keeping the AVERAGE register sensible, but a single
+    // whole-phrase shift can't correct a multi-bar nearest-octave-to-
+    // previous-note walk that happens to drift steadily in one direction
+    // over the course of one chorus (small per-step moves, unbounded
+    // cumulative drift — the same class of bug as breakHits.ts's
+    // resolveVoicing, see CLAUDE.md). Invisible for every instrument this
+    // engine had before (their technical floor sits comfortably above a
+    // typical bass line regardless of how far the solo drifted), but
+    // piano's own floor reaches all the way down to its real technical
+    // range (see instruments.ts) once it became the real-piano-trio
+    // preset's melody instrument — found via a concrete repro: a solo
+    // chorus's drift landing squarely in the bass's own register,
+    // register-crossing-test failures at pitches 36-38. Folded here, not in
+    // renderSolo itself, since the bound (how far from ITS OWN starting
+    // pitch this specific chorus may roam) only makes sense at this call
+    // site, before the whole piece's chosen instrument/octave shift exists.
+    const soloNotes = renderSolo(themeChords, beatsPerBar, genreUsesSeventh, soloStartPitch, lap * 7).map((n) => ({
+      ...n,
+      pitch: foldToRange(n.pitch, soloStartPitch - SOLO_DRIFT_SEMITONES, soloStartPitch + SOLO_DRIFT_SEMITONES),
+    }));
     addSection("solo", themeBars, { beatsPerBar, notes: soloNotes }, themeChords);
   }
   const tonicQuality = key.isMinor ? MINOR_QUALITIES[0] : MAJOR_QUALITIES[0];

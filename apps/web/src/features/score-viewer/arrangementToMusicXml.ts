@@ -403,7 +403,16 @@ function partMeasuresXml(
 
   let secondMeasures: string[][] = [];
   if (part.secondaryVoice) {
-    const secondaryOptions: NoteXmlOptions = { isPercussion: true, voice: 2, stem: "down", partId: part.id, color };
+    // Was unconditionally { isPercussion: true } — correct while secondaryVoice
+    // was drums-only, but wrong once a pitched part (the real-piano-trio
+    // preset's self-comping piano — see assignRoles.ts) got one too:
+    // isPercussion routes noteXml through unpitchedXml(), which reads each
+    // pitch as a GM percussion key and places it by that lookup table, not
+    // as an actual MIDI pitch — garbage noteheads for anything that isn't
+    // really percussion. Mirrors primaryOptions' own isPercussion branch.
+    const secondaryOptions: NoteXmlOptions = isPercussion
+      ? { isPercussion: true, voice: 2, stem: "down", partId: part.id, color }
+      : { voice: 2, stem: "down", partId: part.id, color, spelling };
     secondMeasures = melodyToMeasures(part.secondaryVoice, part.transposeSemitones, secondaryOptions);
     while (secondMeasures.length < measureCount) {
       secondMeasures.push([noteXml(beatsPerBar, null, part.transposeSemitones, secondaryOptions)]);
@@ -419,10 +428,13 @@ function partMeasuresXml(
           ? `<attributes><divisions>${DIVISIONS}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${beatsPerBar}</beats><beat-type>4</beat-type></time>${clefXml(part.clef, isTab)}${isTab ? "" : transposeXml(part.transposeSemitones)}</attributes>`
           : "";
       // A <print new-system="yes"/> at measure i tells OSMD explicitly where
-      // to break to a new line, rather than leaving it to auto-fit — see
-      // computeSystemBreaks() for why (a fixed measures-per-line count
-      // could overflow the page width on dense bars; a fully automatic
-      // count broke OSMD's own page-overflow pagination entirely).
+      // to break to a new line (ScoreViewer.tsx sets newSystemFromXML: true
+      // to honor it). As of 2026-10-03 this alone isn't sufficient — see
+      // MEASURES_PER_SYSTEM's own comment and ScoreViewer.tsx's
+      // A4_PAGE_WIDTH_PX comment: a declared system also has to be small
+      // enough (4 measures, not the old 8) AND the OSMD container wide
+      // enough, or OSMD's own overflow auto-wrap still sub-splits it
+      // unevenly regardless of this mark.
       const printXml = pageBreaks?.has(i)
         ? `<print new-page="yes"/>`
         : systemBreaks?.has(i)
@@ -442,63 +454,28 @@ function partMeasuresXml(
     .join("");
 }
 
-const DEFAULT_MEASURES_PER_SYSTEM = 8;
-const DENSE_MEASURES_PER_SYSTEM = 4;
-// Average note-onsets-per-part-per-measure above this reads as "busy" (fast
-// rhythms, chords, many simultaneous voices) — tuned by feel, not a formal
-// spec, since "dense" is inherently a judgment call. Measured against real
-// output: a steady walking bass + swung comping alone already averages
-// ~3.7-4.9 onsets/part/measure across jazz/rock/samba, so a threshold near
-// that range would flag nearly an entire piece as "dense" regardless of
-// genre — this sits above all three, so only genuinely busier passages
-// (heavy embellishment, chord-dense comping beyond the genre's own norm)
-// trigger the shorter 4-bar system. Classical (no drums, sparser comping)
-// measured ~2.5, comfortably below.
-const DENSE_ONSETS_PER_PART_THRESHOLD = 6;
-// A trailing system this short or shorter reads as an orphan line — merged
-// back into the previous system and re-split, per closeOutTail() below.
-const ORPHAN_SYSTEM_THRESHOLD = 4;
+// Was 8 measures/system by default, dropping to 4 for a passage whose
+// note-onset density read as "busy" — modeled on how a real arranger
+// shortens the line when there's too much ink to read comfortably at 8/line.
+// Dropped the density-based branching entirely (2026-10-03): empirically, a
+// declared 8-measure system reliably got FURTHER split by OSMD's own
+// overflow auto-wrap into uneven leftover chunks (4+4 one place, 5+3
+// another, 3+5 elsewhere) even at a widened container (see
+// ScoreViewer.tsx's A4_PAGE_WIDTH_PX comment) — i.e. 8 was never actually
+// safe for this app's real chord/comping-heavy content, "dense" or not.
+// A declared 4-measure system, by contrast, was confirmed (via OSMD's own
+// internal StaffLine.Measures, cross-checked against the source MusicXML's
+// own measure numbers) to always render as EXACTLY one system with no
+// further sub-wrap, every single time tested. Always using 4 is what
+// actually delivers on the "4 or 8 bars per line" expectation — a
+// non-uniform mix of 3/4/5/8 per line (what the 8-measure-default produced)
+// reads as broken even though every individual number was "close enough."
+const MEASURES_PER_SYSTEM = 4;
 
 /**
- * Counts real (non-rest) note onsets starting in each measure, summed across
- * every PITCHED part — the input to the dense-vs-normal system-length
- * decision below. Percussion is deliberately excluded: a drum pattern's hit
- * count (kick+ride+hihat can easily be 6-8 per bar) has nothing to do with
- * how visually busy the pitched staves are, and including it would flag
- * nearly every bar of any genre with a drum part as "dense" — drums are
- * repetitively busy by nature, every bar, independent of the actual
- * arrangement's ebb and flow.
- */
-function computeMeasureDensity(parts: ArrangementPart[], beatsPerBar: number, measureCount: number): number[] {
-  const density = new Array<number>(measureCount).fill(0);
-  for (const part of parts) {
-    if (part.clef === "percussion") continue;
-    const voices = [part.melody.notes, ...(part.secondaryVoice ? [part.secondaryVoice.notes] : [])];
-    for (const notes of voices) {
-      for (const note of notes) {
-        const measureIndex = Math.floor(note.start / beatsPerBar);
-        if (measureIndex >= 0 && measureIndex < measureCount) density[measureIndex] += 1;
-      }
-    }
-  }
-  return density;
-}
-
-/** Splits a merged tail run of measures roughly in half, so re-closing an orphan never produces a system outside the 4-8 range this scheme otherwise sticks to. */
-function splitTail(total: number): number[] {
-  if (total <= DEFAULT_MEASURES_PER_SYSTEM) return [total];
-  const a = Math.ceil(total / 2);
-  return [a, total - a];
-}
-
-/**
- * Decides where each system (staff line) breaks, in measures — 8 measures
- * per system by default, dropping to 4 for a run of measures that reads as
- * busy (see DENSE_ONSETS_PER_PART_THRESHOLD), matching how a real arranger
- * shortens the line when there's too much ink to read comfortably at 8/line.
- * A short trailing system (1-3 measures) is folded back into the previous
- * one and re-split close to even, landing in the 6-7 range instead of
- * leaving a nearly-empty orphan line at the end of a section.
+ * Decides where each system (staff line) breaks, in measures — a flat
+ * `MEASURES_PER_SYSTEM` per system (see its own comment for why this isn't
+ * content-adaptive anymore).
  *
  * Explicit `<print new-system="yes"/>` marks (written from this by the
  * caller) also restore OSMD's own automatic page-break-on-overflow, which
@@ -507,33 +484,10 @@ function splitTail(total: number): number[] {
  * widths to measure overflow against, the same reason a *fixed* count used
  * to work.
  */
-function computeSystemBreaks(measureCount: number, density: number[], numParts: number): Set<number> {
-  const sizes: number[] = [];
-  let i = 0;
-  while (i < measureCount) {
-    const remaining = measureCount - i;
-    const lookahead = Math.min(DEFAULT_MEASURES_PER_SYSTEM, remaining);
-    const windowTotal = density.slice(i, i + lookahead).reduce((sum, d) => sum + d, 0);
-    const avgOnsetsPerPart = numParts > 0 ? windowTotal / lookahead / numParts : 0;
-    const target = avgOnsetsPerPart > DENSE_ONSETS_PER_PART_THRESHOLD ? DENSE_MEASURES_PER_SYSTEM : DEFAULT_MEASURES_PER_SYSTEM;
-    const size = Math.min(target, remaining);
-    sizes.push(size);
-    i += size;
-  }
-
-  if (sizes.length >= 2) {
-    const last = sizes[sizes.length - 1];
-    if (last > 0 && last < ORPHAN_SYSTEM_THRESHOLD) {
-      const prev = sizes[sizes.length - 2];
-      sizes.splice(sizes.length - 2, 2, ...splitTail(prev + last));
-    }
-  }
-
+function computeSystemBreaks(measureCount: number): Set<number> {
   const breaks = new Set<number>();
-  let cursor = 0;
-  for (const size of sizes) {
-    if (cursor > 0) breaks.add(cursor);
-    cursor += size;
+  for (let cursor = MEASURES_PER_SYSTEM; cursor < measureCount; cursor += MEASURES_PER_SYSTEM) {
+    breaks.add(cursor);
   }
   return breaks;
 }
@@ -604,9 +558,7 @@ export function arrangementToMusicXml(
     ? arrangement.parts.filter((p) => p.id === singlePartId)
     : arrangement.parts;
 
-  const pitchedPartCount = partsToRender.filter((p) => p.clef !== "percussion").length;
-  const density = computeMeasureDensity(partsToRender, arrangement.beatsPerBar, measureCount);
-  const systemBreaks = computeSystemBreaks(measureCount, density, pitchedPartCount);
+  const systemBreaks = computeSystemBreaks(measureCount);
   const pageBreaks = computePageBreaks(systemBreaks, partsToRender.length);
 
   const partList = partsToRender

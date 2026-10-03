@@ -1,2 +1,2 @@
-export { playArrangement, stopPlayback } from "./playArrangement";
+export { playArrangement, stopPlayback, PREVIEW_SYNTH_PART_ID } from "./playArrangement";
 export { useCursorSync } from "./useCursorSync";

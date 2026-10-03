@@ -129,3 +129,33 @@ export function buildKeySpellingTable(fifths: number): Record<number, Spelling> 
   }
   return table;
 }
+
+/**
+ * Spells a key's own tonic as display text (e.g. "D", "B♭", "H"),
+ * correctly for that key's own signature (via buildKeySpellingTable)
+ * instead of a single fixed sharps-only letter name for all 12 pitch
+ * classes — the earlier, naive approach showed e.g. Bb major's tonic as
+ * "A#" (right pitch, wrong letter) since nothing accounted for which side
+ * of the circle of fifths the key actually sits on. Also applies German
+ * note-naming's one genuine letter substitution versus English: natural B
+ * is called "H", with the letter "B" reserved for B-flat — the user's own
+ * convention (confirmed live, 2026-10-03: asked "Ddurの終わりがH?" when
+ * expecting a D major theme to end on its own tonic, D, using German
+ * terminology throughout). Exported separately from durMollLabel below so
+ * a non-diatonic scale (e.g. randomMelody.ts's exotic scale presets, which
+ * have no real "dur"/"moll" key signature of their own) can still label
+ * its tonic correctly by borrowing the nearest diatonic key sharing that
+ * root's spelling.
+ */
+export function spellTonicLetter(key: KeyEstimate): string {
+  const spelling = buildKeySpellingTable(fifthsForKey(key))[key.root];
+  const letter = spelling.step === "B" && spelling.alter === 0 ? "H" : spelling.step;
+  const accidental = spelling.alter > 0 ? "#".repeat(spelling.alter) : spelling.alter < 0 ? "♭".repeat(-spelling.alter) : "";
+  return `${letter}${accidental}`;
+}
+
+/** dur/moll label (e.g. "Ddur"/"amoll") for a key — see spellTonicLetter's
+ * own doc comment for why the tonic is spelled this way. */
+export function durMollLabel(key: KeyEstimate): string {
+  return `${spellTonicLetter(key)}${key.isMinor ? "moll" : "dur"}`;
+}

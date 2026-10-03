@@ -4,8 +4,18 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrangeOptionsForm, CUSTOM_ENSEMBLE_ID, type ArrangeOptions } from "@/features/arrange-options";
 import { ScoreViewer, arrangementToMusicXml, melodyToMusicXml, type Arrangement, type ScoreCursor } from "@/features/score-viewer";
-import { playArrangement, stopPlayback, useCursorSync } from "@/features/playback";
-import { SongPicker, generateRandomMelody, estimateKeyLabel } from "@/features/song-picker";
+import { playArrangement, stopPlayback, useCursorSync, PREVIEW_SYNTH_PART_ID } from "@/features/playback";
+import {
+  SongPicker,
+  generateRandomMelody,
+  estimateKeyLabel,
+  RANDOM_MELODY_STYLES,
+  RANDOM_MELODY_SCALES,
+  RANDOM_MELODY_TIME_SIGNATURES,
+  type RandomMelodyStyle,
+  type RandomMelodyScale,
+  type RandomMelodyTimeSignature,
+} from "@/features/song-picker";
 import type { Melody, Note } from "@/features/piano-roll";
 import { useAppStore } from "@/store/appStore";
 
@@ -110,10 +120,9 @@ function updateNote(arrangement: Arrangement, partId: string, noteId: string, ch
  * Arrangement wraps a raw pre-arrangement Melody (song pick / random theme) in that same
  * shape so ScoreViewer's existing click/drag-edit machinery (which resolves a clicked note
  * via an Arrangement's parts) works on it too, without needing a real /arrange round-trip.
- * `partId` defaults to that same "P1" for the edit-wiring use above, but playback needs a
- * REAL GM-mapped DriftScore instrument id instead (sampledInstruments.ts's GM_INSTRUMENT has
- * no entry for "P1", so audio would silently play nothing) — pass "lead" (a generic melody
- * voice, mapped to violin) for that case instead. */
+ * `partId` defaults to that same "P1" for the edit-wiring use above, but playback needs an
+ * id playArrangement actually knows how to render — pass PREVIEW_SYNTH_PART_ID (a plain
+ * synth voice, see playArrangement.ts's own doc comment on it) for that case instead. */
 const MELODY_PREVIEW_PART_ID = "P1";
 
 function melodyPreviewArrangement(melody: Melody, partId: string = MELODY_PREVIEW_PART_ID): Arrangement {
@@ -143,7 +152,7 @@ export default function Home() {
   const [options, setOptions] = useState<ArrangeOptions>({
     genre: "jazz",
     distortion: 0,
-    ensembleId: "pianoTrio",
+    ensembleId: "comboQuartet",
     customInstrumentIds: [],
     keyRoot: null,
     songForm: "theme",
@@ -205,6 +214,15 @@ export default function Home() {
   // selectedSong's title would already show the new song while the score
   // underneath silently stayed on the old one.
   const generationIdRef = useRef(0);
+  // Auto-stop timers for handleTogglePlay/handleToggleMelodyPlay below —
+  // window.setTimeout handles, so a later play/stop/regenerate can cancel a
+  // still-pending one from an earlier session (see those handlers' own
+  // comments for the bug this guards against: an uncancelled timer from a
+  // shorter piece firing mid-playback of a longer one it has nothing to do
+  // with, forcing isPlaying/isPlayingMelody false — and the cursor hidden —
+  // partway through).
+  const arrangeStopTimeoutRef = useRef<number | null>(null);
+  const melodyStopTimeoutRef = useRef<number | null>(null);
 
   async function handleGenerate() {
     if (!selectedSong || !API_URL) return;
@@ -302,11 +320,27 @@ export default function Home() {
   // one control silently change the other's.
   const [meloBpm, setMeloBpm] = useState(DEFAULT_BPM);
   const [arrangeBpm, setArrangeBpm] = useState(DEFAULT_BPM);
+  // Which rhythm/leap-width preset the "🎲 ランダムテーマ" buttons below use —
+  // user feedback (2026-10-03): wanted to pick a feel (ゆったり/アップテンポ/
+  // リズミカル/ポップ) instead of always getting the same one fixed rhythm mix.
+  const [randomMelodyStyle, setRandomMelodyStyle] = useState<RandomMelodyStyle>("pop");
+  // Scale choice for the same buttons — user feedback (2026-10-03): leaving
+  // major/minor to a coin flip "felt like" it only ever landed on moll, so
+  // this makes it explicit instead of relying on chance; later widened to
+  // also offer non-diatonic scales (琉球/ジプシー/中国風/etc.) by request.
+  const [randomMelodyScale, setRandomMelodyScale] = useState<RandomMelodyScale>("random");
+  // Time signature for the same buttons — user request (2026-10-03):
+  // "拍子も選択できるようにしましょう。4/4しかないけど、2/2とか、3拍子とかも".
+  const [randomMelodyTimeSignature, setRandomMelodyTimeSignature] = useState<RandomMelodyTimeSignature>("4/4");
   useCursorSync(cursor, isPlaying, arrangeBpm);
   useCursorSync(melodyCursor, isPlayingMelody, meloBpm);
 
   async function handleTogglePlay() {
     if (!arrangement) return;
+    if (arrangeStopTimeoutRef.current !== null) {
+      window.clearTimeout(arrangeStopTimeoutRef.current);
+      arrangeStopTimeoutRef.current = null;
+    }
     if (isPlaying) {
       stopPlayback();
       setIsPlaying(false);
@@ -325,11 +359,25 @@ export default function Home() {
       ...partsToPlay.flatMap((p) => p.melody.notes.map((n) => n.start + n.duration)),
     );
     await playArrangement(arrangement, arrangeBpm, selectedPartId, setIsLoadingAudio, mutedPartIds);
-    window.setTimeout(() => setIsPlaying(false), (lastEnd * 60 * 1000) / arrangeBpm + 600);
+    // Found via a concrete repro: this timeout used to be unconditional and
+    // uncancelled — starting a new, longer playback session before an
+    // earlier, shorter one's timer had fired left that stale timer armed,
+    // and it would go off mid-playback of the NEW session, forcing
+    // isPlaying false (hiding the cursor) partway through a piece that had
+    // nothing to do with the timer that stopped it. Tracked in the ref so
+    // the next handleTogglePlay call (or a future one) can cancel it first.
+    arrangeStopTimeoutRef.current = window.setTimeout(() => {
+      arrangeStopTimeoutRef.current = null;
+      setIsPlaying(false);
+    }, (lastEnd * 60 * 1000) / arrangeBpm + 600);
   }
 
   async function handleToggleMelodyPlay() {
     if (!selectedSong) return;
+    if (melodyStopTimeoutRef.current !== null) {
+      window.clearTimeout(melodyStopTimeoutRef.current);
+      melodyStopTimeoutRef.current = null;
+    }
     if (isPlayingMelody) {
       stopPlayback();
       setIsPlayingMelody(false);
@@ -339,8 +387,16 @@ export default function Home() {
     setIsPlaying(false); // playArrangement() below stops any other playback anyway; keep the UI in sync
     const melody = selectedSong.melody;
     const lastEnd = Math.max(0, ...melody.notes.map((n) => n.start + n.duration));
-    await playArrangement(melodyPreviewArrangement(melody, "lead"), meloBpm, undefined, setIsLoadingMelodyAudio);
-    window.setTimeout(() => setIsPlayingMelody(false), (lastEnd * 60 * 1000) / meloBpm + 600);
+    await playArrangement(melodyPreviewArrangement(melody, PREVIEW_SYNTH_PART_ID), meloBpm, undefined, setIsLoadingMelodyAudio);
+    // See handleTogglePlay's matching comment — same stale-timer bug,
+    // confirmed here specifically: playing a short preset melody then
+    // regenerating a longer random theme (e.g. 16 bars) before the short
+    // one's auto-stop timer fired left that timer armed, and it cut the new
+    // theme's cursor off partway through playback.
+    melodyStopTimeoutRef.current = window.setTimeout(() => {
+      melodyStopTimeoutRef.current = null;
+      setIsPlayingMelody(false);
+    }, (lastEnd * 60 * 1000) / meloBpm + 600);
   }
 
   return (
@@ -369,18 +425,95 @@ export default function Home() {
           <h2 className="text-sm font-medium text-slate-600 dark:text-slate-300">1. 曲を選ぶ</h2>
           <SongPicker compact selectedId={selectedSong?.id ?? null} onSelect={setSelectedSong} />
           <div className="flex flex-wrap gap-2">
+            {RANDOM_MELODY_STYLES.map((style) => (
+              <button
+                key={style.id}
+                type="button"
+                onClick={() => setRandomMelodyStyle(style.id)}
+                aria-pressed={randomMelodyStyle === style.id}
+                className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  randomMelodyStyle === style.id
+                    ? "border-blue-400 bg-blue-400 text-white"
+                    : "border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
+                }`}
+              >
+                {style.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <label htmlFor="random-melody-scale" className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              音階
+            </label>
+            <select
+              id="random-melody-scale"
+              value={randomMelodyScale}
+              onChange={(e) => setRandomMelodyScale(e.target.value as RandomMelodyScale)}
+              className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
+            >
+              {RANDOM_MELODY_SCALES.map((scale) => (
+                <option key={scale.id} value={scale.id}>
+                  {scale.label}
+                </option>
+              ))}
+            </select>
+            <label htmlFor="random-melody-time-signature" className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              拍子
+            </label>
+            <select
+              id="random-melody-time-signature"
+              value={randomMelodyTimeSignature}
+              onChange={(e) => setRandomMelodyTimeSignature(e.target.value as RandomMelodyTimeSignature)}
+              className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
+            >
+              {RANDOM_MELODY_TIME_SIGNATURES.map((ts) => (
+                <option key={ts.id} value={ts.id}>
+                  {ts.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-wrap gap-2">
             {([8, 12, 16] as const).map((barCount) => (
               <button
                 key={barCount}
                 type="button"
                 onClick={() => {
-                  const { melody } = generateRandomMelody(barCount);
+                  // Regenerating while the previous theme is still playing used
+                  // to leave its audio (and its auto-stop timer — see
+                  // handleToggleMelodyPlay's comment) running against the OLD
+                  // melody while the score display already moved on to the
+                  // new one. Stop it explicitly first so the two can't
+                  // interfere with each other.
+                  if (isPlayingMelody) {
+                    if (melodyStopTimeoutRef.current !== null) {
+                      window.clearTimeout(melodyStopTimeoutRef.current);
+                      melodyStopTimeoutRef.current = null;
+                    }
+                    stopPlayback();
+                    setIsPlayingMelody(false);
+                  }
+                  const {
+                    melody,
+                    keyLabel: generatedKeyLabel,
+                    fifths: generatedFifths,
+                  } = generateRandomMelody(barCount, randomMelodyStyle, randomMelodyScale, randomMelodyTimeSignature);
+                  const styleLabel = RANDOM_MELODY_STYLES.find((s) => s.id === randomMelodyStyle)?.label ?? "";
+                  const tsPreset = RANDOM_MELODY_TIME_SIGNATURES.find((t) => t.id === randomMelodyTimeSignature)!;
                   setSelectedSong({
                     id: `random-${Date.now()}`,
                     title: "ランダムテーマ",
-                    attribution: `自動生成(即興・${barCount}小節)`,
+                    attribution: `自動生成(${styleLabel}・${barCount}小節)`,
                     melody,
+                    keyLabel: generatedKeyLabel,
+                    fifths: generatedFifths,
+                    displayTimeSignature:
+                      tsPreset.displayBeats === tsPreset.beatsPerBar && tsPreset.displayBeatType === 4
+                        ? undefined
+                        : { beats: tsPreset.displayBeats, beatType: tsPreset.displayBeatType },
                   });
+                  const suggestedBpm = RANDOM_MELODY_STYLES.find((s) => s.id === randomMelodyStyle)?.suggestedBpm;
+                  if (suggestedBpm) setMeloBpm(suggestedBpm);
                 }}
                 className="rounded-full border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
               >
@@ -408,13 +541,47 @@ export default function Home() {
                   <TempoControl bpm={meloBpm} onChange={setMeloBpm} />
                 </div>
                 <ScoreViewer
-                  musicXml={melodyToMusicXml(selectedSong.melody, `${selectedSong.title}(${estimateKeyLabel(selectedSong.melody)})`)}
-                  title={selectedSong.title}
+                  musicXml={melodyToMusicXml(selectedSong.melody, selectedSong.title, selectedSong.fifths, selectedSong.displayTimeSignature)}
+                  title=""
+                  // Title + key/scale rendered here in plain HTML, inside the
+                  // score area's own bordered card (via ScoreViewer's `header`
+                  // prop) — NOT via OSMD's own drawTitle (passed as empty
+                  // above). Two earlier attempts both failed: baking the scale
+                  // name into the OSMD title string could overflow and get
+                  // center-clipped in compact mode (a short preview's page
+                  // width is sized to the note content, not to an overlong
+                  // title); MusicXML's own <credit-type>subtitle</credit-type>
+                  // mechanism (which SHOULD draw it smaller, right below the
+                  // title, inside the score itself) silently rendered nothing
+                  // even with drawSubtitle enabled — never root-caused within
+                  // reasonable time, abandoned in favor of this fully
+                  // self-controlled approach, which also kills the whole
+                  // title-overflow bug class for this view permanently rather
+                  // than working around one instance of it.
+                  header={
+                    <div className="pb-2 text-center">
+                      <p className="text-3xl font-serif text-slate-800 dark:text-slate-100">{selectedSong.title}</p>
+                      <p className="text-xs text-slate-400 dark:text-slate-500">
+                        {selectedSong.keyLabel ?? estimateKeyLabel(selectedSong.melody)}
+                      </p>
+                    </div>
+                  }
                   compact
                   arrangement={melodyPreviewArrangement(selectedSong.melody)}
                   onCursorReady={setMelodyCursor}
                   onNoteEdit={(_partId, note, newPitch) => {
-                    setSelectedSong({ ...selectedSong, melody: updateMelodyNote(selectedSong.melody, note.id, { pitch: newPitch }) });
+                    // Drop the generator's known keyLabel/fifths on edit — a
+                    // dragged note can genuinely change the melody's actual
+                    // key, so this falls back to estimateKeyLabel's (and
+                    // melodyToMusicXml's own) live re-estimation (matching
+                    // how a preset song's title already behaves after an
+                    // edit).
+                    setSelectedSong({
+                      ...selectedSong,
+                      melody: updateMelodyNote(selectedSong.melody, note.id, { pitch: newPitch }),
+                      keyLabel: undefined,
+                      fifths: undefined,
+                    });
                   }}
                   onNoteDurationEdit={(_partId, note, newDuration) => {
                     setSelectedSong({ ...selectedSong, melody: updateMelodyNote(selectedSong.melody, note.id, { duration: newDuration }) });
@@ -543,9 +710,11 @@ export default function Home() {
                 <ScoreViewer
                   musicXml={arrangementToMusicXml(
                     arrangement,
-                    keyLabel(arrangement.key, arrangement.genre)
-                      ? `${selectedSong?.title}(${keyLabel(arrangement.key, arrangement.genre)})`
-                      : selectedSong?.title,
+                    // Key is already shown separately above as its own small
+                    // "調: ..." pill — not embedded into the title string
+                    // itself, which previously risked the same title-overflow
+                    // clipping bug fixed for the melody preview above.
+                    selectedSong?.title,
                     selectedPartId ?? undefined,
                     mutedPartIds,
                   )}

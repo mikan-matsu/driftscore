@@ -104,8 +104,24 @@ function pickIdiomaticOctaveShift(melody: Melody, instrument: InstrumentDef, ens
     // Staying within the instrument's technically-playable range always wins
     // over getting closer to the idiomatic band — the band (widened by
     // ensemble-size tolerance) is a preference within what's playable, not a
-    // license to go out of range.
-    const score = outOfTechnicalRange * 1000 + distanceFromBand(median + shift, targetLow, targetHigh);
+    // license to go out of range. The widened-band term alone creates a
+    // plateau of tied, equally "acceptable" shifts whenever the tolerance is
+    // large (small ensembles — see idiomaticTolerance — can widen it by a
+    // full octave either way); the untied, narrow-band term after it breaks
+    // those ties toward the shift actually closest to the TRUE idiomatic
+    // center, not just whichever tied shift this loop happens to reach
+    // first. Found via a concrete repro: piano as a real piano trio's
+    // melody instrument (idiomLow=60, rangeLow=36, so a small-ensemble
+    // tolerance this wide makes 48-90 all equally "acceptable") was
+    // consistently picked at shift=-12 over the untouched shift=0 that
+    // actually centers it in-band — both scored 0 under the old
+    // widened-band-only formula, and the loop's most-negative-first
+    // iteration order silently preferred the worse of the two ties every
+    // time, not a random or deliberate choice.
+    const score =
+      outOfTechnicalRange * 1000 +
+      distanceFromBand(median + shift, targetLow, targetHigh) * 100 +
+      distanceFromBand(median + shift, idiomLow, idiomHigh);
     if (score < bestScore) {
       bestScore = score;
       bestShift = shift;
@@ -450,10 +466,46 @@ export function assignRoles(
           clef: bassInstrument.clef,
           transposeSemitones: bassInstrument.transposeSemitones,
           polyphonic: bassInstrument.polyphonic,
-          melody: fitToInstrumentRegister(rawBass, bassInstrument, ensemble.length),
+          // clearOverlaps against the melody only (no second "bass"
+          // boundary — this IS the bass) — needed since
+          // applyWalkingBassApproach's chromatic approach tones (now
+          // applied to every genre, not just jazz; see genreStyles.ts) can
+          // occasionally leap close enough to the previous bass note that
+          // the nearest octave happens to land right on a low melody note,
+          // which the earlier root-only/fixed-pattern bass never did.
+          melody: {
+            beatsPerBar,
+            notes: clearOverlaps(
+              fitToInstrumentRegister(rawBass, bassInstrument, ensemble.length).notes,
+              melodyPart.melody.notes,
+              [],
+              bassInstrument.rangeLow,
+              bassInstrument.rangeHigh,
+            ),
+          },
         }
       : null;
   const bassFloors = computeBassFloors(chords, bassPart?.melody.notes ?? [], beatsPerBar, bassInstrument?.rangeHigh ?? 0);
+
+  // A genuine small trio (e.g. the real-piano-trio preset: piano + bass +
+  // drums, no separate lead instrument) has nobody left to comp — what's now
+  // called comboQuartet (the OLD "pianoTrio") papered over this with a
+  // dedicated "lead" placeholder instrument plus a separate comping piano,
+  // which isn't how a real piano trio works (one pianist plays the tune AND
+  // the chords; see CLAUDE.md's domain know-how). When the melody instrument
+  // is itself polyphonic/chordal and no other instrument is covering
+  // harmony, it comps its own chords as a
+  // second voice on its own one-staff part (secondaryVoice — the same
+  // mechanism drums already use for its up/down split), reusing the exact
+  // renderChordsPart call every other polyphonic comping instrument uses,
+  // bounded by this same bar's melody ceiling and bass floor so it can't
+  // collide with either. Never fires for a layout-driven ensemble (wind
+  // band) — those always have dedicated harmony instruments by design.
+  let selfCompingVoice: Melody | undefined;
+  if (!layout && melodyInstrument.polyphonic && harmonyInstruments.length === 0) {
+    const lows = bassFloors.map((f) => Math.max(melodyInstrument.rangeLow, f));
+    selfCompingVoice = { beatsPerBar, notes: renderChordsPart(chords, genre, beatsPerBar, ceilings, lows, melodyInstrument.id) };
+  }
 
   // Bass doublers (wind-band layout only): same bass line, each instrument's
   // own idiomatic register — a "low brass choir" doubling one line rather
@@ -689,6 +741,7 @@ export function assignRoles(
     return ensemble.map((i) => byId.get(i.id)!);
   }
 
+  const finalMelodyPart = selfCompingVoice ? { ...melodyPart, secondaryVoice: selfCompingVoice } : melodyPart;
   // Staff order top-to-bottom: melody, then harmony (high to low register), then bass at the very bottom.
-  return [melodyPart, ...clearedHarmonyParts, ...(bassPart ? [bassPart] : [])];
+  return [finalMelodyPart, ...clearedHarmonyParts, ...(bassPart ? [bassPart] : [])];
 }

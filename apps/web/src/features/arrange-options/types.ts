@@ -48,8 +48,14 @@ export const GENRES: { id: Genre; label: string }[] = [
   { id: "funk", label: "ファンク" },
 ];
 
+// Order here is also button/display order (ArrangeOptionsForm just maps this
+// array) — comboQuartet first/leftmost is also the default (see page.tsx's
+// initial `options.ensembleId`), per explicit user request (2026-10-03);
+// pianoTrio placed last among the real presets (just before the カスタム編成
+// escape hatch, which stays last as its own special case) per the same
+// request ("ピアノトリオは一番右に").
 export const ENSEMBLES: { id: string; label: string; description: string }[] = [
-  { id: "pianoTrio", label: "ピアノトリオ", description: "リード + ピアノ + ベース" },
+  { id: "comboQuartet", label: "コンボ", description: "リード + ピアノ + ベース + ドラム" },
   { id: "woodwindQuartet", label: "木管四重奏", description: "フルート + オーボエ + クラリネット + ファゴット" },
   { id: "clarinetGuitarBass", label: "クラリネット+ギター+ベース", description: "クラリネット + ギター + エレキベース" },
   { id: "brassQuintet", label: "金管五重奏", description: "トランペット2 + ホルン + トロンボーン + チューバ" },
@@ -58,6 +64,11 @@ export const ENSEMBLES: { id: string; label: string; description: string }[] = [
     label: "吹奏楽",
     description: "フルート/クラリネット3/サックス2/トランペット3/ホルン2/トロンボーン2/ユーフォニアム/チューバ",
   },
+  // A real piano trio (no separate lead instrument — the piano itself plays
+  // melody AND comps its own chords, see assignRoles.ts's selfCompingVoice),
+  // distinct from comboQuartet above (which still has a dedicated "Lead"
+  // part alongside the piano).
+  { id: "pianoTrio", label: "ピアノトリオ", description: "ピアノ(メロディ+伴奏) + ベース + ドラム" },
   { id: CUSTOM_ENSEMBLE_ID, label: "カスタム編成", description: "好きな楽器を自由に組み合わせる" },
 ];
 

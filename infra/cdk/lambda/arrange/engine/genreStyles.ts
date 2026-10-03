@@ -69,17 +69,29 @@ export const STYLES: Record<Genre, GenreStyle> = {
         { offset: 3, duration: 1, tones: [0, 2] },
       ],
     ],
+    // Root-only every beat read as a static drone, not a real rock bassline
+    // — user feedback (2026-10-03): "コードがCだったらその小節ずっとCだけ
+    // 弾くってあまりないよ" (a real bass rarely just sits on the root for a
+    // whole bar). Real rock basslines move between root/fifth/octave even
+    // when the harmony itself doesn't change — root-root-fifth-root and
+    // root-fifth-root-fifth are two of the most common idiomatic shapes.
     bassPatterns: [
       [
         { offset: 0, duration: 1, tones: [0] },
         { offset: 1, duration: 1, tones: [0] },
-        { offset: 2, duration: 1, tones: [0] },
+        { offset: 2, duration: 1, tones: [2] },
         { offset: 3, duration: 1, tones: [0] },
       ],
       [
         { offset: 0, duration: 0.5, tones: [0] },
         { offset: 0.5, duration: 0.5, tones: [0] },
         { offset: 1, duration: 1, tones: [0] },
+        { offset: 2, duration: 1, tones: [2] },
+        { offset: 3, duration: 1, tones: [0] },
+      ],
+      [
+        { offset: 0, duration: 1, tones: [0] },
+        { offset: 1, duration: 1, tones: [2] },
         { offset: 2, duration: 1, tones: [0] },
         { offset: 3, duration: 1, tones: [2] },
       ],
@@ -95,7 +107,17 @@ export const STYLES: Record<Genre, GenreStyle> = {
         { offset: 2, duration: 2, tones: [0, 1, 2] },
       ],
     ],
-    bassPatterns: [[{ offset: 0, duration: 4, tones: [0] }]],
+    // A sustained root pedal (pattern 1) is a real, idiomatic classical bass
+    // shape on its own — unlike rock/samba's quarter-note drone complaint,
+    // this is intentional for some bars. Pattern 2 adds root-fifth half-note
+    // movement (a common classical bass shape too) for variety across bars.
+    bassPatterns: [
+      [{ offset: 0, duration: 4, tones: [0] }],
+      [
+        { offset: 0, duration: 2, tones: [0] },
+        { offset: 2, duration: 2, tones: [2] },
+      ],
+    ],
   },
   samba: {
     bassOctaveBase: 33,
@@ -119,12 +141,21 @@ export const STYLES: Record<Genre, GenreStyle> = {
         { offset: 3, duration: 1, tones: [1, 2, 3] },
       ],
     ],
+    // Root-fifth movement (the bossa "baixaria" alternation), not a static
+    // root drone — same fix/reasoning as rock's bassPatterns above.
     bassPatterns: [
       [
         { offset: 0, duration: 1, tones: [0] },
-        { offset: 1, duration: 1, tones: [0] },
+        { offset: 1, duration: 1, tones: [2] },
         { offset: 2, duration: 1, tones: [0] },
-        { offset: 3, duration: 1, tones: [0] },
+        { offset: 3, duration: 1, tones: [2] },
+      ],
+      [
+        { offset: 0, duration: 1, tones: [0] },
+        { offset: 1, duration: 0.5, tones: [0] },
+        { offset: 1.5, duration: 0.5, tones: [2] },
+        { offset: 2, duration: 1, tones: [0] },
+        { offset: 3, duration: 1, tones: [2] },
       ],
     ],
   },
@@ -241,9 +272,37 @@ export function placeToneInBand(pc: number, ceiling: number, low: number, target
   return pitch;
 }
 
+/**
+ * Places every tone independently via placeToneInBand, but when the full
+ * chord genuinely has no valid inversion inside [low, ceiling) (a band
+ * narrower than the chord's own span — e.g. a bar where the bass's new
+ * root/fifth movement, see applyWalkingBassApproach's caller, pushes `low`
+ * close enough to a tight melody `ceiling` that nothing fits), thins the
+ * voicing instead of letting the independent per-tone fallback silently
+ * exceed `ceiling` (found via a concrete repro: a C-major triad in a
+ * ceiling=60/low=56 band placed as [60, 64, 67] — the root alone already
+ * eats the whole 4-semitone band, so the 3rd/5th had nowhere to go but past
+ * the ceiling). Drops tones from the end (7th, then 5th, keeping at least
+ * root+3rd — `tones` is always ordered [root, third, fifth, (seventh)]) and
+ * retries each smaller subset; the shortened stack is still safe to index
+ * into from BarEvent.tones, since renderPatterns clamps indices into the
+ * stack's length and sorts the final pitches anyway.
+ *
+ * Returns `[]` when not even a single tone fits (a band under one semitone
+ * wide, or one that happens to miss every octave of the chord's own pitch
+ * classes entirely) — renderPatterns rests for that bar instead of forcing
+ * an out-of-band note, since silence is a smaller defect than a comping
+ * stab that audibly crunches into the melody or bass it was supposed to
+ * stay clear of.
+ */
 function freshStack(tones: number[], ceiling: number, low: number, prevVoicing: number[] | null): number[] {
   const center = (low + ceiling) / 2;
-  return tones.map((pc, i) => placeToneInBand(pc, ceiling, low, prevVoicing?.[i] ?? center));
+  const place = (subset: number[]) => subset.map((pc, i) => placeToneInBand(pc, ceiling, low, prevVoicing?.[i] ?? center));
+  for (let n = tones.length; n >= 1; n--) {
+    const candidate = place(tones.slice(0, n));
+    if (Math.min(...candidate) >= low && Math.max(...candidate) < ceiling) return candidate;
+  }
+  return [];
 }
 
 function chordToneStack(
@@ -296,6 +355,7 @@ function renderPatterns(
   chords.forEach((chord, barIndex) => {
     const stack = chordToneStack(chord, useSeventh, ceilings[barIndex], lows[barIndex], prevVoicing);
     prevVoicing = stack;
+    if (stack.length === 0) return; // No placement clears both melody and bass this bar — rest rather than crunch into either.
     const pattern = patterns[barIndex % patterns.length];
     const measureEnd = (chord.bar + 1) * beatsPerBar;
     for (const event of pattern) {
@@ -470,12 +530,45 @@ function renderBassPatterns(patterns: BarEvent[][], chords: ChordSymbol[], beats
 }
 
 /**
- * Jazz walking bass idiom: the last note of each bar becomes a chromatic
- * approach tone (a half-step above or below, whichever is the smaller leap)
- * leading into the next bar's chord root, instead of just another tone of
- * the current chord.
+ * Walking-bass-style approach tone: the last note of each bar becomes a
+ * chromatic approach tone (a half-step above or below, whichever is the
+ * smaller leap) leading into the next bar's chord root, instead of just
+ * another tone of the current chord. Originally jazz-only; generalized
+ * (2026-10-03) to every genre — "lead into the next chord with a half-step
+ * approach" is a universal bass technique, not a jazz-specific one, and the
+ * user flagged non-jazz basslines as too static otherwise. Skips any bar
+ * whose last (and typically only) note spans the whole bar — e.g.
+ * classical's sustained-root-pedal pattern — since overwriting that note
+ * would replace the chord's root for virtually the entire bar with a
+ * passing tone, misrepresenting the harmony rather than just adding motion.
+ *
+ * Fixed (2026-10-03, same day — caught by the user: "C#の後に1オクターブ近く
+ * 跳躍している") — the octave was originally picked nearest to `target.pitch`
+ * (the note being overwritten), using only the destination chord's *pitch
+ * class*. But the bass's own register isn't flat: `bassToneStack`'s tone
+ * stack ascends degree by degree (root, then the nearest third ABOVE that,
+ * then the nearest fifth above THAT), so whichever scale degree a bar's
+ * last note happened to be (root vs. fifth, picked by whichever
+ * `bassPatterns` rhythm cell landed on that bar) could easily sit 7-11
+ * semitones apart from where the SAME genre's next root would actually
+ * render. Anchoring the approach tone's octave to that stale, unrelated
+ * note produced a technically-correct pitch class a half-step from the
+ * target's pitch class, landing in the wrong OCTAVE relative to the actual
+ * destination note — not a real chromatic approach at all, just a note
+ * that happened to share a pitch-class relationship, with a near-octave
+ * leap immediately after it once the real destination note sounded.
+ *
+ * Fixed by computing the real destination pitch directly
+ * (`bassToneStack(next, octaveBase)[0]`, the actual pitch the next bar's
+ * root will render at) and placing the approach tone exactly one semitone
+ * from THAT — which is what "chromatic approach tone" actually means: a
+ * note one half-step away from where it resolves, full stop, not merely
+ * sharing a pitch class with a note a half-step away in some other octave.
+ * Direction (above vs. below) is still chosen to minimize the leap FROM
+ * the preceding note, which is just an ordinary voice-leading preference,
+ * not what determines correctness here.
  */
-function applyWalkingBassApproach(notes: Note[], chords: ChordSymbol[], beatsPerBar: number): Note[] {
+function applyWalkingBassApproach(notes: Note[], chords: ChordSymbol[], beatsPerBar: number, octaveBase: number): Note[] {
   const byBarLastIndex = new Map<number, number>();
   notes.forEach((note, i) => {
     const bar = Math.floor(note.start / beatsPerBar);
@@ -492,12 +585,11 @@ function applyWalkingBassApproach(notes: Note[], chords: ChordSymbol[], beatsPer
     const lastIndex = byBarLastIndex.get(chord.bar);
     if (lastIndex === undefined) return;
     const target = result[lastIndex];
-    const below = next.root - 1;
-    const above = next.root + 1;
-    const distBelow = Math.abs(((below - target.pitch) % 12 + 18) % 12 - 6);
-    const distAbove = Math.abs(((above - target.pitch) % 12 + 18) % 12 - 6);
-    const approachPc = distBelow <= distAbove ? below : above;
-    const pitch = approachPc + 12 * Math.round((target.pitch - approachPc) / 12);
+    if (target.duration >= beatsPerBar) return;
+    const destPitch = bassToneStack(next, octaveBase)[0];
+    const below = destPitch - 1;
+    const above = destPitch + 1;
+    const pitch = Math.abs(below - target.pitch) <= Math.abs(above - target.pitch) ? below : above;
     result[lastIndex] = { ...target, pitch };
   });
   return result;
@@ -506,6 +598,6 @@ function applyWalkingBassApproach(notes: Note[], chords: ChordSymbol[], beatsPer
 export function renderBassPart(chords: ChordSymbol[], genre: Genre, beatsPerBar: number): Note[] {
   const style = STYLES[genre];
   const notesFromBass = renderBassPatterns(style.bassPatterns, chords, beatsPerBar, style.bassOctaveBase);
-  return genre === "jazz" ? applyWalkingBassApproach(notesFromBass, chords, beatsPerBar) : notesFromBass;
+  return applyWalkingBassApproach(notesFromBass, chords, beatsPerBar, style.bassOctaveBase);
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import type { Arrangement } from "@/features/score-viewer";
+import type { Note } from "@/features/piano-roll";
 import {
   GM_KICK,
   GM_SIDE_STICK,
@@ -19,6 +20,78 @@ import { swingForPlayback } from "./swingPlayback";
 
 interface Disposable {
   dispose(): void;
+}
+
+/**
+ * Mix balance across the four roles a part can play, loudest to quietest:
+ * melody > bass > harmony/comping accompaniment > drums & percussion.
+ * Deliberately not loaded from the engine's `roleAffinity` (infra/cdk's
+ * instruments.ts) since that's each instrument's *natural* affinity, not
+ * necessarily which role it was actually assigned in a given arrangement
+ * (assignRoles.ts can reassign roles in a small/custom ensemble) — but the
+ * fixed-preset bass instruments below cover every bass-role instrument in
+ * the current catalog, and the melody part is always known exactly via
+ * `Arrangement.melodyPartId`, so this is a close approximation without
+ * needing a backend change to carry the real per-arrangement role through.
+ *
+ * Pitched instruments are mixed by scaling each note's MIDI `velocity`
+ * (smplr's `start()` has no separate per-note volume — velocity already
+ * drives its gain via `volumeToGain`) rather than the shared instrument's
+ * own output volume: several DriftScore instrument ids with the same GM
+ * name share one cached Smplr instance (see sampledInstruments.ts), so
+ * e.g. clarinetBb (possibly melody) and clarinetBb2 (possibly harmony)
+ * can't each get their own fixed output level on that shared object —
+ * only a per-note multiplier (applied independently at schedule time)
+ * works regardless of which ids happen to share an underlying instrument.
+ *
+ * The constants below are target GAIN ratios (linear, relative to the
+ * note's own velocity-implied loudness) — NOT the velocity multiplier
+ * itself. smplr's default `volumeToGain` (`midiVelToGain`) is QUADRATIC in
+ * velocity (`vel² / 127²`), so a naive linear velocity multiplier
+ * compounds into a much steeper gain cut than intended: an earlier version
+ * of this file multiplied velocity directly by e.g. 0.2, which actually
+ * produced 0.2² ≈ 0.04× gain (-28dB) — reported by the user as "completely
+ * inaudible" even though 0.2 reads as "still a fifth of the volume".
+ * `scaleVelocity` takes the square root of the target gain here so the
+ * *gain* this ratio actually lands on scales linearly as intended.
+ */
+const MELODY_GAIN = 1;
+const BASS_GAIN = 0.85 * 0.85; // unchanged from the original (pre-bug) 0.85 velocity multiplier — bass balance was never flagged as off.
+// Lowered repeatedly (2026-10-03, user feedback: harmony/accompaniment
+// kept sounding too loud) — but every prior step here was a velocity
+// multiplier, not a gain ratio (see the quadratic-gain note above), so the
+// actual audible levels tested were quite different from what the raw
+// numbers suggest. Re-based as a real gain ratio, landing between the last
+// value that was "still a bit loud" (0.32 velocity mult ⇒ ~0.10 gain) and
+// the one that went inaudible (0.2 velocity mult ⇒ ~0.04 gain).
+const HARMONY_GAIN = 0.07;
+/** Routed through its own Tone.Volume bus instead (see createDrumKit) since
+ * the drum kit's synths are plain Tone.js instruments, not smplr ones —
+ * Tone.Volume's dB scale has no equivalent compounding issue, so this one
+ * wasn't affected by the bug above. */
+const PERCUSSION_VOLUME_DB = -14;
+
+/** Every instrument in the engine's catalog (infra/cdk/lambda/arrange/engine/instruments.ts)
+ * with `roleAffinity: "bass"` — duplicated here per this app's existing
+ * practice of mirroring just the ids a given frontend feature needs (see
+ * apps/web/src/features/arrange-options/types.ts's INSTRUMENT_CATALOG for
+ * the same pattern), since apps/web and the lambda share no package. */
+const BASS_INSTRUMENT_IDS = new Set(["electricBass", "bassoon", "tuba", "euphonium"]);
+
+function roleGain(partId: string, melodyPartId: string): number {
+  if (partId === melodyPartId) return MELODY_GAIN;
+  if (BASS_INSTRUMENT_IDS.has(partId)) return BASS_GAIN;
+  return HARMONY_GAIN;
+}
+
+/** smplr's NoteEvent.velocity is a MIDI value (1-127); the scale factor is
+ * sqrt(targetGain) since smplr's default volumeToGain is quadratic in
+ * velocity (see the comment above) — this is what makes `targetGain` an
+ * accurate linear gain ratio rather than a velocity multiplier. Clamped
+ * after scaling so a role multiplier can't push a loud accent past the
+ * valid range or an already-quiet note down to (or past) silence. */
+function scaleVelocity(velocity: number, targetGain: number): number {
+  return Math.round(Math.min(127, Math.max(1, velocity * Math.sqrt(targetGain))));
 }
 
 /** Kick/snare/hihat/ride each need a different Tone.js instrument shape — none of
@@ -53,25 +126,29 @@ function triggerMetal(
 }
 
 function createDrumKit(Tone: typeof import("tone")): { trigger: (gmKey: number, duration: number, time: number) => void; voices: Disposable[] } {
-  const kick = new Tone.MembraneSynth().toDestination();
-  const snare = new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.15, sustain: 0 } }).toDestination();
+  // All drum/percussion voices share one bus (rather than each going
+  // .toDestination() individually) so the whole kit can be mixed as one
+  // role — see PERCUSSION_VOLUME_DB's comment above.
+  const bus = new Tone.Volume(PERCUSSION_VOLUME_DB).toDestination();
+  const kick = new Tone.MembraneSynth().connect(bus);
+  const snare = new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.15, sustain: 0 } }).connect(bus);
   const hihat = new Tone.MetalSynth({
     envelope: { attack: 0.001, decay: 0.08, release: 0.01 },
     harmonicity: 5.1,
     modulationIndex: 32,
     resonance: 4000,
     octaves: 1.5,
-  }).toDestination();
+  }).connect(bus);
   const ride = new Tone.MetalSynth({
     envelope: { attack: 0.001, decay: 0.3, release: 0.05 },
     harmonicity: 4,
     modulationIndex: 20,
     resonance: 3000,
     octaves: 1,
-  }).toDestination();
+  }).connect(bus);
   // Shaker: a much tighter noise burst than the snare's, so it reads as a
   // continuous shimmer rather than a backbeat hit.
-  const maracas = new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.04, sustain: 0 } }).toDestination();
+  const maracas = new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.04, sustain: 0 } }).connect(bus);
   // Agogô bells: two MetalSynths tuned apart (like hihat/ride above) rather
   // than one instrument pitched dynamically, since MetalSynth's trigger
   // doesn't take a note argument.
@@ -81,23 +158,23 @@ function createDrumKit(Tone: typeof import("tone")): { trigger: (gmKey: number, 
     modulationIndex: 16,
     resonance: 5200,
     octaves: 0.8,
-  }).toDestination();
+  }).connect(bus);
   const agogoLow = new Tone.MetalSynth({
     envelope: { attack: 0.001, decay: 0.25, release: 0.05 },
     harmonicity: 6,
     modulationIndex: 16,
     resonance: 3600,
     octaves: 0.8,
-  }).toDestination();
+  }).connect(bus);
   // Rim click: an even tighter/drier noise burst than the maracas shimmer —
   // reads as a "tick" rather than a hit, distinct from the snare's full
   // backbeat crack.
-  const sideStick = new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.02, sustain: 0 } }).toDestination();
+  const sideStick = new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.02, sustain: 0 } }).connect(bus);
   // One shared pitched-membrane voice for all three toms (unlike the metal
   // synths above, MembraneSynth's triggerAttackRelease takes a real note
   // argument, so no need for three separate instances) — envelope kept
   // short enough for the samba fill's back-to-back 16th-note tom run.
-  const toms = new Tone.MembraneSynth({ octaves: 3, envelope: { attack: 0.001, decay: 0.15, sustain: 0, release: 0.05 } }).toDestination();
+  const toms = new Tone.MembraneSynth({ octaves: 3, envelope: { attack: 0.001, decay: 0.15, sustain: 0, release: 0.05 } }).connect(bus);
 
   // Tone's underlying oscillators require every start() on the same voice to
   // be at a strictly later time than the previous one — in practice, times
@@ -169,7 +246,44 @@ function createDrumKit(Tone: typeof import("tone")): { trigger: (gmKey: number, 
     }
   };
 
-  return { trigger, voices: [kick, snare, hihat, ride, maracas, agogoHigh, agogoLow, sideStick, toms] };
+  return { trigger, voices: [kick, snare, hihat, ride, maracas, agogoHigh, agogoLow, sideStick, toms, bus] };
+}
+
+/**
+ * Pass this as a part's id (see page.tsx's melody-preview playback) to get a
+ * plain Tone.js synth voice instead of a sampled real-instrument sound.
+ * Originally the melody preview used the "lead" DriftScore instrument id
+ * (mapped to a sampled violin — see sampledInstruments.ts's GM_INSTRUMENT),
+ * same as a generated comboQuartet arrangement's actual melody part — but
+ * user feedback (2026-10-03) was that the preview's violin sound didn't fit
+ * a quick "just hear the raw melody" preview, AND that fast/short notes
+ * (sixteenths, triplets) sometimes didn't sound at all. A dedicated
+ * PolySynth sidesteps both: no sample loading/network fetch before the
+ * first note, and Tone's own polyphonic voice allocation handles fast
+ * overlapping notes natively, unlike relying on smplr's own scheduler.
+ * Deliberately a separate id from "lead" rather than changing "lead"'s own
+ * GM mapping — that would also silently change comboQuartet's real
+ * generated arrangement's sound, which wasn't asked for.
+ */
+export const PREVIEW_SYNTH_PART_ID = "__previewSynth";
+
+function createPreviewSynth(Tone: typeof import("tone")): { instrument: { start(e: { note: number; time: number; duration: number; velocity: number }): void }; voices: Disposable[] } {
+  // A simple, generic "electronic tone" — triangle oscillator (softer than
+  // a buzzy square/sawtooth, but still clearly synthetic, not imitating any
+  // real instrument) with a quick, clean envelope so fast passages stay
+  // articulate rather than blurring together.
+  const synth = new Tone.PolySynth(Tone.Synth, {
+    oscillator: { type: "triangle" },
+    envelope: { attack: 0.005, decay: 0.1, sustain: 0.3, release: 0.2 },
+  }).toDestination();
+  return {
+    instrument: {
+      start({ note, time, duration, velocity }) {
+        synth.triggerAttackRelease(Tone.Frequency(note, "midi").toFrequency(), duration, time, velocity / 127);
+      },
+    },
+    voices: [synth],
+  };
 }
 
 let stopCurrent: (() => void) | null = null;
@@ -254,24 +368,44 @@ export async function playArrangement(
       continue;
     }
 
-    // Every pitched DriftScore instrument maps to a real-instrument sample
-    // set (see sampledInstruments.ts) — an unmapped id would mean a new
+    // PREVIEW_SYNTH_PART_ID gets a plain Tone.js synth instead of a sampled
+    // real-instrument sound — see its own doc comment above. Every other
+    // pitched DriftScore instrument maps to a real-instrument sample set
+    // (see sampledInstruments.ts) — an unmapped id would mean a new
     // instrument was added to the engine's catalog without a GM mapping,
     // which should be fixed there rather than silently substituted here.
-    const instrument = sampledInstruments.get(part.id);
+    let instrument;
+    if (part.id === PREVIEW_SYNTH_PART_ID) {
+      const synthVoice = createPreviewSynth(Tone);
+      disposables.push(...synthVoice.voices);
+      instrument = synthVoice.instrument;
+    } else {
+      instrument = sampledInstruments.get(part.id);
+    }
     if (!instrument) continue;
 
-    const notes = isJazz ? swingForPlayback(part.melody.notes) : part.melody.notes;
-    for (const note of notes) {
-      const pitches = note.pitches && note.pitches.length > 0 ? note.pitches : [note.pitch];
-      const time = note.start * secondsPerBeat;
-      const duration = note.duration * secondsPerBeat * 0.95;
-      Tone.Transport.scheduleOnce((t) => {
-        for (const pitch of pitches) {
-          instrument.start({ note: pitch, time: t, duration, velocity: note.velocity });
-        }
-      }, time);
-    }
+    const scheduleVoice = (voiceNotes: Note[], targetGain: number) => {
+      const notes = isJazz ? swingForPlayback(voiceNotes) : voiceNotes;
+      for (const note of notes) {
+        const pitches = note.pitches && note.pitches.length > 0 ? note.pitches : [note.pitch];
+        const time = note.start * secondsPerBeat;
+        const duration = note.duration * secondsPerBeat * 0.95;
+        const velocity = scaleVelocity(note.velocity, targetGain);
+        Tone.Transport.scheduleOnce((t) => {
+          for (const pitch of pitches) {
+            instrument.start({ note: pitch, time: t, duration, velocity });
+          }
+        }, time);
+      }
+    };
+    scheduleVoice(part.melody.notes, roleGain(part.id, arrangement.melodyPartId));
+    // A pitched part's secondaryVoice (currently only the real-piano-trio
+    // preset's self-comping piano — see assignRoles.ts) is a second,
+    // independent voice through the SAME instrument, not a separate part —
+    // always comping-quiet (HARMONY_GAIN) regardless of the primary voice's
+    // own role, since it plays the chords under whatever the primary voice
+    // is doing (the tune), never the tune itself.
+    if (part.secondaryVoice) scheduleVoice(part.secondaryVoice.notes, HARMONY_GAIN);
   }
 
   const lastEnd = Math.max(

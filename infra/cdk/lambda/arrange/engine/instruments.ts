@@ -67,6 +67,22 @@ export const INSTRUMENTS: Record<string, InstrumentDef> = {
     rangeHigh: 96,
     polyphonic: true,
     roleAffinity: "harmony",
+    // Was missing entirely — harmless as long as piano only ever comped
+    // (renderChordsPart's bar-by-bar [low, ceiling) placement never
+    // consults idiomaticLow/High at all), but once the real-piano-trio
+    // preset made piano double as the MELODY instrument too (see
+    // ensembles.ts/assignRoles.ts), pickIdiomaticOctaveShift fell back to
+    // centering on piano's full technical range (36-96) for lack of a
+    // narrower band — a real jazz pianist's right-hand lead line sits
+    // roughly two octaves, middle C up to two above (C4-C6), not down
+    // toward C2; the fallback could and did place the melody low enough to
+    // collide with the bass (found via a concrete repro: register-crossing
+    // test failures showing the "melody" part's own notes down at
+    // 36-38/C2-D2, squarely in electric bass's own register). Comping use
+    // (harmonyIdiomaticLow/High unset, falls back to this same band) is
+    // unaffected either way, since that path never reads it.
+    idiomaticLow: 60, // C4
+    idiomaticHigh: 84, // C6
   },
   electricBass: {
     id: "electricBass",
@@ -77,6 +93,16 @@ export const INSTRUMENTS: Record<string, InstrumentDef> = {
     rangeHigh: 60,
     polyphonic: false,
     roleAffinity: "bass",
+    // Was missing an idiomatic band (every other instrument in this file
+    // has one) — without it, pickIdiomaticOctaveShift fell back to
+    // centering on the *full* technical range (28-60, up to C4), which can
+    // land a bassline unrealistically high for groove-style electric bass
+    // playing. A real bassist's working register for grooves/basslines is
+    // the bottom ~2 octaves (open E string up to around the octave above
+    // the G string's open note); higher positions exist but are atypical
+    // for a comping bass part like this engine generates.
+    idiomaticLow: 28, // E1
+    idiomaticHigh: 52, // E3
   },
   flute: {
     id: "flute",

@@ -224,8 +224,8 @@ function computeMeasureBeams(chunks: Chunk[]): string[] {
   return beams;
 }
 
-const ATTRIBUTES_XML = (beatsPerBar: number, fifths: number) =>
-  `<attributes><divisions>${DIVISIONS}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${beatsPerBar}</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`;
+const ATTRIBUTES_XML = (displayBeats: number, displayBeatType: number, fifths: number) =>
+  `<attributes><divisions>${DIVISIONS}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${displayBeats}</beats><beat-type>${displayBeatType}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`;
 
 /**
  * Converts a Melody (as used by the piano-roll editor) into a single-part,
@@ -237,9 +237,36 @@ const ATTRIBUTES_XML = (beatsPerBar: number, fifths: number) =>
  * no per-note accidental, instead of every non-C-major note being spelled
  * with a bare sharp against a declared key of no sharps/flats.
  */
-export function melodyToMusicXml(melody: Melody, title = "DriftScore"): string {
+export function melodyToMusicXml(
+  melody: Melody,
+  title = "DriftScore",
+  fifthsOverride?: number,
+  /**
+   * Overrides only the WRITTEN time signature (the `<time><beats>/
+   * <beat-type></time>` numerator/denominator shown in the score) — never
+   * the internal bar-filling arithmetic below, which always uses
+   * `melody.beatsPerBar` (this engine's universal "1 beat = 1 quarter
+   * note" unit) regardless. Needed for 2/2 (cut time): a 2/2 bar holds the
+   * same total duration as a 4/4 bar (4 quarter-note-equivalents) — it's
+   * only FELT/written in 2 half-note beats, not a different bar length —
+   * so randomMelody.ts generates it with beatsPerBar=4 internally (same
+   * measure-filling as 4/4) and passes `{ beats: 2, beatType: 2 }` here
+   * purely to change what's printed at the clef.
+   */
+  displayTimeSignature?: { beats: number; beatType: number },
+): string {
   const beatsPerBar = melody.beatsPerBar;
-  const fifths = fifthsForKey(estimateKey(melody));
+  // `fifthsOverride` lets a caller that already knows the TRUE intended key
+  // skip this live re-estimation — needed for randomMelody.ts's generated
+  // themes (especially its exotic/non-diatonic scale presets): estimateKey
+  // here weighs pitch classes by actual note DURATION in the generated
+  // melody, which a random walk can skew quite differently from an idle,
+  // evenly-weighted read of the scale's own pitch-class set — confirmed
+  // live (2026-10-03) producing up to 6 accidentals for scales whose
+  // intended key signature was deliberately chosen to need ≤2. Omitted
+  // (undefined) for a preset song or after the user drags a note's pitch
+  // in the preview editor, both of which still want live re-estimation.
+  const fifths = fifthsOverride ?? fifthsForKey(estimateKey(melody));
   const spelling = buildKeySpellingTable(fifths);
   const sorted = [...melody.notes].sort((a, b) => a.start - b.start);
 
@@ -298,7 +325,8 @@ export function melodyToMusicXml(melody: Melody, title = "DriftScore"): string {
 
   const measuresXml = measures
     .map((chunks, i) => {
-      const attrs = i === 0 ? ATTRIBUTES_XML(beatsPerBar, fifths) : "";
+      const attrs =
+        i === 0 ? ATTRIBUTES_XML(displayTimeSignature?.beats ?? beatsPerBar, displayTimeSignature?.beatType ?? 4, fifths) : "";
       const beams = computeMeasureBeams(chunks);
       const notesXml = chunks.map((chunk, k) =>
         noteXml(chunk.duration, chunk.note?.pitch, spelling, chunk.tuplet, chunk.tie, beams[k]),

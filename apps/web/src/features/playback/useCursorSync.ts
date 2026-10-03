@@ -55,8 +55,28 @@ interface Line {
    * these. */
   points: CursorPoint[];
   top: number;
-  /** id of the page container (e.g. "osmdCanvasPage2") the cursor element must be a child of for these points' x/y to mean anything — OSMD reparents the cursor <img> to each page's own container as it crosses page boundaries (paged/A4 mode renders one <svg> + container per page), and offsetLeft/offsetTop are relative to that container. Manually setting style.left/top during our own interpolation must reparent the element to match, or the coordinates are read against the wrong page and the cursor renders in the wrong place. */
-  containerId: string | null;
+  /** The page container (e.g. OSMD's "osmdCanvasPage2" div) the cursor element must be a child of for these points' x/y to mean anything — OSMD reparents the cursor <img> to each page's own container as it crosses page boundaries (paged/A4 mode renders one <svg> + container per page), and offsetLeft/offsetTop are relative to that container. Manually setting style.left/top during our own interpolation must reparent the element to match, or the coordinates are read against the wrong page and the cursor renders in the wrong place.
+   *
+   * A direct element reference, not an id string looked up via
+   * document.getElementById: OSMD names these containers per-OSMD-instance
+   * (e.g. always starting at "osmdCanvasPage1"), not page-globally-unique, so
+   * when two ScoreViewers are mounted at once (the melody-preview card above
+   * the generated arrangement, both on the same page) they each create their
+   * own element with the SAME id — "osmdCanvasPage1" from the single-page
+   * preview collides with "osmdCanvasPage1" of the paginated arrangement
+   * below it. getElementById returns whichever is first in document order
+   * (the preview's, scrolled off-screen above), so every page-1 line
+   * reparented the cursor into the wrong OSMD instance's DOM entirely —
+   * invisible, since that container isn't even part of the visible score.
+   * Page 2 onward has no such collision (the preview never has a page 2),
+   * which is why the cursor only ever "started working" once playback
+   * crossed into page 2 (found via a concrete repro: the blue cursor never
+   * appeared during page 1 of a multi-page "full" song-form arrangement,
+   * but appeared normally from page 2 on). A captured element reference is
+   * inherently scoped to the OSMD instance that produced it, so this can't
+   * cross-match a different instance's container the way a global id lookup
+   * can. */
+  container: HTMLElement | null;
 }
 
 // OSMD's iterator reports a huge sentinel value (observed: 99999) from
@@ -102,7 +122,7 @@ function buildLines(cursor: ScoreCursor): Line[] {
   if (!el) return [];
 
   cursor.reset();
-  const points: { t: number; x: number; y: number; containerId: string | null }[] = [];
+  const points: { t: number; x: number; y: number; container: HTMLElement | null }[] = [];
   let prevT = 0;
   while (true) {
     const rawT = cursor.iterator.currentTimeStamp.RealValue;
@@ -114,7 +134,7 @@ function buildLines(cursor: ScoreCursor): Line[] {
       t,
       x: el.offsetLeft,
       y: el.offsetTop,
-      containerId: el.parentElement?.id ?? null,
+      container: el.parentElement,
     });
     prevT = t;
     if (cursor.iterator.EndReached) break;
@@ -128,7 +148,7 @@ function buildLines(cursor: ScoreCursor): Line[] {
     const brokeLine =
       i === points.length ||
       points[i].y !== points[runStart].y ||
-      points[i].containerId !== points[runStart].containerId;
+      points[i].container !== points[runStart].container;
     if (brokeLine) {
       const runPoints = points.slice(runStart, i);
       const first = runPoints[0];
@@ -138,7 +158,7 @@ function buildLines(cursor: ScoreCursor): Line[] {
         tEnd: last.t,
         points: runPoints.map((p) => ({ t: p.t, x: p.x, y: p.y })),
         top: first.y,
-        containerId: first.containerId,
+        container: first.container,
       });
       runStart = i;
     }
@@ -189,12 +209,11 @@ export function useCursorSync(cursor: ScoreCursor | null, isPlaying: boolean, bp
         const line = lines[lineIndex];
         if (line) {
           // Reparent to the line's own page container before positioning —
-          // see the Line.containerId comment above. Skipped when already
+          // see the Line.container comment above. Skipped when already
           // correct (the common case, since most consecutive lines share a
           // page) to avoid needless DOM churn every frame.
-          if (line.containerId && el.parentElement?.id !== line.containerId) {
-            const target = document.getElementById(line.containerId);
-            if (target) target.appendChild(el);
+          if (line.container && el.parentElement !== line.container) {
+            line.container.appendChild(el);
           }
           const points = line.points;
           while (pointIndex < points.length - 2 && elapsedWholeNotes >= points[pointIndex + 1].t) {

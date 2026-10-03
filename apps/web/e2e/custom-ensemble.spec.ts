@@ -22,7 +22,7 @@ test("custom ensemble: generate button gates on selection, and the chosen instru
 
   // Part tabs should reflect the chosen instruments, not a preset's defaults
   // (this is the request-shape bug this test exists to catch: instrumentIds
-  // silently falling back to the pianoTrio preset if the API stops honoring it).
+  // silently falling back to the default comboQuartet preset if the API stops honoring it).
   const tabs = page.locator("section", { hasText: "3. 結果" }).getByRole("button");
   await expect(tabs.filter({ hasText: "Clarinet in B♭" })).toBeVisible({ timeout: 20_000 });
   await expect(tabs.filter({ hasText: "Guitar" })).toBeVisible();

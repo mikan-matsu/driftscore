@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Note } from "@/features/piano-roll";
 import type { Arrangement } from "./arrangementTypes";
 
@@ -102,12 +102,36 @@ const PX_PER_SEMITONE = 6;
 // comment on this) — so a container with no width of its own stretches to
 // fill its parent (the wide, multi-page-capable result section) and OSMD
 // produces one huge, landscape-proportioned "page" containing the whole
-// piece instead of real A4-portrait pages. This is the width of a single
-// such page at this app's engraving zoom (osmd.zoom = 0.7); forcing the
-// container to it just for the render() call, then releasing it, lets OSMD
-// paginate for real while still leaving the (now correctly page-widthed)
-// SVGs free to lay out side by side via the container's own CSS grid.
-const A4_PAGE_WIDTH_PX = 734;
+// piece instead of real A4-portrait pages. Forcing the container to this
+// width just for the render() call, then releasing it, lets OSMD paginate
+// for real while still leaving the (now correctly page-widthed) SVGs free to
+// lay out side by side via the container's own CSS grid.
+//
+// Was 734 (an actual A4-proportioned width) — but at that width, with a
+// real multi-instrument arrangement's comping/chord-heavy content, OSMD's
+// OWN overflow-driven auto-wrap (independent of anything this file or
+// arrangementToMusicXml.ts decides) packed as little as 1-2 measures per
+// system — and even after widening, a DECLARED 8-measure system (the old
+// default) still got unevenly sub-split by that same auto-wrap (4+4 in one
+// place, 5+3 in another), while a declared 4-measure system never did. See
+// arrangementToMusicXml.ts's MEASURES_PER_SYSTEM comment for that half of
+// the fix; this constant is the other half.
+//
+// Investigated (2026-10-03) and confirmed `osmd.zoom` below has ZERO effect
+// on this — despite OSMD's source computing `pageWidth = containerWidth /
+// zoom / 10` internally, changing zoom between 0.4 and 0.7 produced
+// pixel-for-pixel identical system/measure layouts in a direct screenshot
+// comparison (the visible on-screen note size is instead controlled by the
+// separate CSS `zoom` the container below applies post-layout — see its own
+// comment). Container WIDTH, not zoom, is the one lever that actually moves
+// OSMD's line-break decision. Doubled here (734→1470); confirmed via OSMD's
+// own internal StaffLine.Measures (ground truth — cross-checked against the
+// source MusicXML's own measure numbers, not pixel-guessing) that every
+// declared 4-measure system now renders as exactly 4, across several fresh
+// genre/full-song-form generations. The later CSS zoom halves the
+// on-screen footprint back down, so the doubled width doesn't make pages
+// look physically larger on screen than before.
+const A4_PAGE_WIDTH_PX = 1470;
 
 /** Cycle of selectable note durations in beats (16th through whole note), for double-click
  * duration editing. Matches the base durations arrangementToMusicXml.ts's noteTypeAndDots()
@@ -135,6 +159,7 @@ interface DragState {
 export function ScoreViewer({
   musicXml,
   title,
+  header,
   arrangement,
   onCursorReady,
   onNoteClick,
@@ -144,6 +169,13 @@ export function ScoreViewer({
 }: {
   musicXml: string;
   title?: string;
+  /** Custom title/subtitle markup rendered inside the score area's own bordered
+   * card, above the staff — for callers that pass title="" to suppress OSMD's
+   * own drawTitle (e.g. a key/scale label under the title, which OSMD can't
+   * lay out reliably; see the melody-preview caller in page.tsx). Rendering
+   * this outside the card instead would leave the title floating above the
+   * visible score box rather than reading as part of it. */
+  header?: ReactNode;
   /** When given, enables click-to-select and drag-to-edit-pitch: resolved via resolveClickedNote(). */
   arrangement?: Arrangement;
   onNoteClick?: (partId: string, note: Note) => void;
@@ -225,14 +257,29 @@ export function ScoreViewer({
           // instead (rules.PageHeight = 100001, effectively unbounded), so
           // the rendered SVG's actual height tracks the content it drew.
           ...(compact ? {} : { pageFormat: "A4_P", pageBackgroundColor: "#FFFFFF" }),
-          // OSMD ignores a MusicXML <print new-system="yes"/> / <print
-          // new-page="yes"/> unless explicitly told to honor them — both
-          // default to false. Without this, arrangementToMusicXml's computed
-          // system/page breaks (8 bars/line, 4 for dense passages, explicit
-          // page breaks so a long full-song-form arrangement actually spans
-          // multiple A4 pages) are silently no-ops and OSMD falls back to
-          // its own auto-fit, which doesn't reliably paginate at all.
+          // newSystemFromXML honors arrangementToMusicXml's computed <print
+          // new-system="yes"/> marks (now a flat MEASURES_PER_SYSTEM=4 grid
+          // — see that file's own comment for why the old 8-measure-default/
+          // 4-for-dense scheme was dropped). At the OLD, narrower
+          // A4_PAGE_WIDTH_PX, honoring these marks wasn't enough on its own:
+          // OSMD's own overflow-driven auto-wrap ALSO sub-wrapped inside
+          // each declared system when the content was too wide, landing as
+          // little as 1-2 measures/line regardless of what the XML asked
+          // for. Fixed (2026-10-03) by widening the container (see
+          // A4_PAGE_WIDTH_PX's own comment) AND dropping the per-system
+          // size to a flat 4 — confirmed via OSMD's own internal
+          // StaffLine.Measures (ground truth, cross-checked against the
+          // XML's own measure numbers) that a declared 4-measure system
+          // reliably renders as exactly one system, every time; a declared
+          // 8-measure one did not, even at the wider container.
           newSystemFromXML: true,
+          // OSMD still needs an explicit <print new-page="yes"/> (which
+          // arrangementToMusicXml.ts still computes, from the same
+          // measure-count grid) to paginate a long full-song-form
+          // arrangement across multiple A4 pages at all — leaving page
+          // breaks fully automatic was never revisited here and may have
+          // the same hidden assumption system breaks did, but the explicit
+          // marks are confirmed still working correctly post-fix.
           newPageFromXML: true,
           // Off by default in OSMD — without it, a MusicXML <note color="...">
           // attribute (used to grey out a muted part, see
@@ -253,15 +300,11 @@ export function ScoreViewer({
         // regardless, so this alone can't make more of the score fit on
         // screen. Kept at a legible engraving size; the container's CSS
         // `zoom` below is what actually shrinks each page's on-screen
-        // footprint.
+        // footprint. Confirmed (2026-10-03) this really has NO effect on
+        // how many measures/system OSMD lays out — see A4_PAGE_WIDTH_PX's
+        // comment; don't reach for this value to fix a bars-per-line
+        // complaint, it won't do anything.
         osmd.zoom = 0.7;
-        // Measures-per-system is no longer a fixed OSMD setting here — a
-        // fixed count (the old "4 bars/line") could overflow a dense bar
-        // past the page's right edge, while leaving it fully automatic
-        // broke OSMD's own page pagination outright. arrangementToMusicXml
-        // now decides system/page breaks itself (8 bars/line by default, 4
-        // for a dense passage) and writes them as explicit <print> marks,
-        // honored via newSystemFromXML/newPageFromXML above.
         await osmd.load(musicXml);
         if (cancelled) return;
         osmd.render();
@@ -385,6 +428,7 @@ export function ScoreViewer({
         <p className="p-4 text-sm text-red-600 dark:text-red-400">{error}</p>
       ) : (
         <>
+          {header}
           {dragPreviewPart && (
             <p className="mb-2 text-xs font-medium text-rose-600 dark:text-rose-400">
               {dragPreviewPart.name}: {pitchName(dragPreview.pitch)} にドラッグ中(離して確定)
