@@ -74,6 +74,20 @@ function resolveGuitarGmName(genre: string | undefined): string {
   return (genre && GUITAR_GM_BY_GENRE[genre]) || GM_INSTRUMENT.guitar;
 }
 
+// "lead" is comboQuartet's placeholder melody voice (no real instrument
+// identity — see GM_INSTRUMENT's own comment) and violin reads as
+// genre-wrong for a jazz combo, whose lead is conventionally a horn (sax or
+// trumpet), not a string. Only jazz is populated here as of the 2026-10-03
+// quality-validation sprint (scoped to jazz+comboQuartet only) — every other
+// genre still falls back to GM_INSTRUMENT.lead (violin) below, unreviewed.
+const LEAD_GM_BY_GENRE: Record<string, string> = {
+  jazz: "alto_sax",
+};
+
+function resolveLeadGmName(genre: string | undefined): string {
+  return (genre && LEAD_GM_BY_GENRE[genre]) || GM_INSTRUMENT.lead;
+}
+
 // MusyngKite over FluidR3_GM: FluidR3_GM's brass/reed patches (trumpet,
 // french_horn, trombone, oboe, alto_sax) are thin, synth-like recordings —
 // exactly the instruments flagged as still sounding wrong after switching
@@ -161,6 +175,7 @@ export async function loadSampledInstruments(
   const resolveGmName = (id: string): string | undefined => {
     if (id === "piano") return "piano";
     if (id === "guitar") return resolveGuitarGmName(genre);
+    if (id === "lead") return resolveLeadGmName(genre);
     return GM_INSTRUMENT[id];
   };
   const resolveKit = (id: string): string => (id === "guitar" ? GUITAR_KIT : KIT);

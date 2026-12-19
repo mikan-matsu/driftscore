@@ -386,15 +386,72 @@ export const RANDOM_MELODY_SCALES: { id: RandomMelodyScale; label: string }[] = 
   { id: "wholetone", label: EXOTIC_SCALES.wholetone.label },
 ];
 
+/** "random" (default) picks the root pitch class the same way it always
+ * has (via ALLOWED_KEYS/EXOTIC_SCALE_ROOTS, filtered to ≤2 accidentals);
+ * a specific pitch class (0=C .. 11=B) pins the walk to that tonic
+ * instead, added 2026-10-05 per user request — the scale-type picker
+ * (dur/moll/exotic) already existed but had no way to also fix WHICH key,
+ * only "some random key using this scale type". */
+export type RandomMelodyRootChoice = "random" | number;
+
+/** Which root pitch classes are actually valid (≤2 accidentals) for a
+ * given scale choice, each with its own correctly-spelled display label —
+ * feeds the UI's key-root dropdown, which must only ever offer roots
+ * resolveScale can actually honor (the ≤2-accidentals invariant every
+ * other scale-selection path already enforces). For "random" this returns
+ * every dur-or-moll root pooled together (deduped by pitch class, dur
+ * spelling wins) since the scale type itself is also random in that case —
+ * picking a root doesn't commit to major or minor. */
+export function rootChoicesForScale(scale: RandomMelodyScale): { id: number; label: string }[] {
+  if (scale === "random" || scale === "dur" || scale === "moll") {
+    const pool = scale === "moll" ? ALLOWED_KEYS.filter((k) => k.isMinor) : ALLOWED_KEYS.filter((k) => !k.isMinor);
+    // "random"/"dur" both use the major-spelled pool; "moll" has its own
+    // minor-spelled roots. A root missing from a pool (possible for moll,
+    // whose ≤2-accidentals set can differ from dur's) is simply omitted —
+    // resolveScale's own fallback-to-full-candidates handles that case if
+    // the UI ever got out of sync with it.
+    const seen = new Set<number>();
+    const out: { id: number; label: string }[] = [];
+    for (const key of pool) {
+      if (seen.has(key.root)) continue;
+      seen.add(key.root);
+      out.push({ id: key.root, label: spellTonicLetter(key) });
+    }
+    return out.sort((a, b) => a.id - b.id);
+  }
+  const seen = new Set<number>();
+  const out: { id: number; label: string }[] = [];
+  for (const { root } of EXOTIC_SCALE_ROOTS[scale]) {
+    if (seen.has(root)) continue;
+    seen.add(root);
+    out.push({ id: root, label: tonicLetterFor(root) });
+  }
+  return out.sort((a, b) => a.id - b.id);
+}
+
 /** Resolves a RandomMelodyScale choice to concrete walk parameters: which
  * scale-degree intervals to walk over, which MIDI pitch class to root them
  * at, and the display label. Split out from generateRandomMelody so the
  * dur/moll/random path (needs ALLOWED_KEYS' major-vs-minor interval choice
  * and durMollLabel) and the exotic-scale path (fixed intervals, borrowed
- * tonic spelling) each stay simple on their own. */
-function resolveScale(scale: RandomMelodyScale): { intervals: number[]; rootPitchClass: number; keyLabel: string; fifths: number } {
+ * tonic spelling) each stay simple on their own.
+ *
+ * `rootChoice` pins the tonic to a specific pitch class when given
+ * (0-11); "random" (the default) keeps the original random-root
+ * behavior. Filters candidates to the requested root first and falls back
+ * to the unfiltered pool if that leaves nothing (keeps this function safe
+ * even if a caller passes a root the current scale doesn't actually
+ * support, rather than throwing). */
+function resolveScale(
+  scale: RandomMelodyScale,
+  rootChoice: RandomMelodyRootChoice = "random",
+): { intervals: number[]; rootPitchClass: number; keyLabel: string; fifths: number } {
   if (scale === "random" || scale === "dur" || scale === "moll") {
-    const candidates = scale === "random" ? ALLOWED_KEYS : ALLOWED_KEYS.filter((k) => k.isMinor === (scale === "moll"));
+    let candidates = scale === "random" ? ALLOWED_KEYS : ALLOWED_KEYS.filter((k) => k.isMinor === (scale === "moll"));
+    if (rootChoice !== "random") {
+      const filtered = candidates.filter((k) => k.root === rootChoice);
+      if (filtered.length > 0) candidates = filtered;
+    }
     const key = pick(candidates);
     return {
       intervals: key.isMinor ? NATURAL_MINOR_SCALE : MAJOR_SCALE,
@@ -404,7 +461,12 @@ function resolveScale(scale: RandomMelodyScale): { intervals: number[]; rootPitc
     };
   }
   const def = EXOTIC_SCALES[scale];
-  const { root: rootPitchClass, fifths } = pick(EXOTIC_SCALE_ROOTS[scale]);
+  let rootCandidates = EXOTIC_SCALE_ROOTS[scale];
+  if (rootChoice !== "random") {
+    const filtered = rootCandidates.filter((r) => r.root === rootChoice);
+    if (filtered.length > 0) rootCandidates = filtered;
+  }
+  const { root: rootPitchClass, fifths } = pick(rootCandidates);
   return { intervals: def.intervals, rootPitchClass, keyLabel: `${tonicLetterFor(rootPitchClass)}${def.label}`, fifths };
 }
 
@@ -435,10 +497,11 @@ export function generateRandomMelody(
   style: RandomMelodyStyle = "pop",
   scaleChoice: RandomMelodyScale = "random",
   timeSignature: RandomMelodyTimeSignature = "4/4",
+  rootChoice: RandomMelodyRootChoice = "random",
 ): RandomMelodyResult {
   const rhythmCells = RHYTHM_CELLS_BY_STYLE[style];
   const stepChoices = STEP_CHOICES_BY_STYLE[style];
-  const { intervals: scale, rootPitchClass, keyLabel, fifths } = resolveScale(scaleChoice);
+  const { intervals: scale, rootPitchClass, keyLabel, fifths } = resolveScale(scaleChoice, rootChoice);
   const scaleLen = scale.length;
   const root = 60 + rootPitchClass; // C4-B4, i.e. one octave from the walk's own root
   const beatsPerBar = RANDOM_MELODY_TIME_SIGNATURES.find((t) => t.id === timeSignature)!.beatsPerBar;

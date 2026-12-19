@@ -94,6 +94,29 @@ function scaleVelocity(velocity: number, targetGain: number): number {
   return Math.round(Math.min(127, Math.max(1, velocity * Math.sqrt(targetGain))));
 }
 
+// Every note was scheduled at an exactly deterministic time and velocity —
+// no humanization existed anywhere in this file (confirmed 2026-10-03 while
+// investigating why played-back arrangements read as "obviously generated").
+// Real players never land a note at the mathematically exact instant nor
+// hit the exact same velocity twice in a row, even when reading a steady
+// groove off a chart — that perfect regularity is itself a strong "this is
+// a machine" cue independent of the actual notes/rhythm being musically
+// fine. Applied AFTER swing reshaping (so it doesn't fight that deliberate,
+// much larger timing shift) as a small, genuinely random (not pattern-based)
+// jitter — kept deliberately subtle so it doesn't blur fast passages
+// together or pull the ensemble out of sync with itself; this is meant to
+// read as "a slightly imperfect real player," not as a new rhythmic feel.
+const HUMANIZE_TIME_JITTER_SECONDS = 0.012;
+const HUMANIZE_VELOCITY_JITTER = 5;
+
+function humanizeTime(time: number): number {
+  return Math.max(0, time + (Math.random() * 2 - 1) * HUMANIZE_TIME_JITTER_SECONDS);
+}
+
+function humanizeVelocity(velocity: number): number {
+  return Math.round(Math.min(127, Math.max(1, velocity + (Math.random() * 2 - 1) * HUMANIZE_VELOCITY_JITTER)));
+}
+
 /** Kick/snare/hihat/ride each need a different Tone.js instrument shape — none of
  * them take a pitched "note" argument the way melodic synths do, so this
  * normalizes them to a single (duration, time) trigger. Built from Tone's own
@@ -359,7 +382,7 @@ export async function playArrangement(
       const drumNotes = [...upNotes, ...downNotes];
       for (const note of drumNotes) {
         const pitches = note.pitches && note.pitches.length > 0 ? note.pitches : [note.pitch];
-        const time = note.start * secondsPerBeat;
+        const time = humanizeTime(note.start * secondsPerBeat);
         const duration = note.duration * secondsPerBeat * 0.95;
         Tone.Transport.scheduleOnce((t) => {
           for (const gmKey of pitches) kit.trigger(gmKey, duration, t);
@@ -388,9 +411,9 @@ export async function playArrangement(
       const notes = isJazz ? swingForPlayback(voiceNotes) : voiceNotes;
       for (const note of notes) {
         const pitches = note.pitches && note.pitches.length > 0 ? note.pitches : [note.pitch];
-        const time = note.start * secondsPerBeat;
+        const time = humanizeTime(note.start * secondsPerBeat);
         const duration = note.duration * secondsPerBeat * 0.95;
-        const velocity = scaleVelocity(note.velocity, targetGain);
+        const velocity = scaleVelocity(humanizeVelocity(note.velocity), targetGain);
         Tone.Transport.scheduleOnce((t) => {
           for (const pitch of pitches) {
             instrument.start({ note: pitch, time: t, duration, velocity });

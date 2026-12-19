@@ -30,6 +30,15 @@ function wordsXml(text: string): string {
   return `<direction placement="above"><direction-type><words font-style="italic">${text}</words></direction-type></direction>`;
 }
 
+/** A real engraved part always carries at least a starting dynamic — this app's generated
+ * scores never printed one anywhere, despite per-note velocity data existing throughout the
+ * engine (see ACCENT_VELOCITY_THRESHOLD's own note). One fixed "mf" per part at measure 1 is
+ * deliberately simple (not derived from the actual velocity distribution) — a real per-part
+ * dynamic level would need genuine phrase-level loudness planning this engine doesn't do yet. */
+function dynamicsXml(dynamic: string): string {
+  return `<direction placement="below"><direction-type><dynamics><${dynamic}/></dynamics></direction-type></direction>`;
+}
+
 const DIVISIONS = 4;
 
 const DURATION_TYPES: [beats: number, type: string][] = [
@@ -60,6 +69,17 @@ function pitchXml(pitch: number, spelling: Record<number, Spelling>): string {
   const { step, alter, octave } = pitchToStepOctaveAlter(pitch, spelling);
   return `<pitch><step>${step}</step>${alter ? `<alter>${alter}</alter>` : ""}<octave>${octave}</octave></pitch>`;
 }
+
+/** Velocity at/above this prints an `>` accent mark (see noteXml's accentXml).
+ * Was 100 — but the random-theme generator (and the piano-roll's own default) writes every
+ * input melody note at a flat velocity of exactly 100, so that threshold accented the ENTIRE
+ * Lead part on first real use (confirmed via screenshot: every single melody note marked `>`,
+ * not just emphasized ones — the input data simply carries no dynamic variation at all to
+ * distinguish). Raised to 105, above that flat input baseline and every ordinary
+ * engine-generated comping/countermelody/harmony velocity (75-95: assignRoles.ts,
+ * countermelody.ts, parallelHarmony.ts), so only genuinely emphasized hits — breakHits.ts's
+ * 105-110 accented break/kime notes — actually print one. */
+const ACCENT_VELOCITY_THRESHOLD = 105;
 
 /** A drum's GM key number has no real pitch — resolve it to a fixed staff position + notehead instead. */
 function unpitchedXml(gmKey: number): { positionXml: string; noteheadXml: string } {
@@ -143,9 +163,19 @@ function noteXml(
   // vocabulary and are emitted together on every fragment (matching
   // melodyToMusicXml.ts's melody-preview path, which already does this).
   const tieSoundXml = note ? `${tie?.stop ? '<tie type="stop"/>' : ""}${tie?.start ? '<tie type="start"/>' : ""}` : "";
+  // An accented note (velocity data the engine already computes
+  // deliberately for break hits/section accents/backbeats — see
+  // breakHits.ts, drums.ts — but never rendered as a notation mark before)
+  // gets a printed `>` — matching this app's own drum-notation convention
+  // (CLAUDE.md: "Accents (`>`) mark the backbeat") generalized to every
+  // pitched/percussion note, not just drums. Threshold picked above this
+  // app's typical comping/melody velocity band (~75-95) so only genuinely
+  // emphasized hits (break hits 105-110, solo accents ~95+) print one, not
+  // every ordinary note.
+  const accentXml = note && note.velocity >= ACCENT_VELOCITY_THRESHOLD ? "<accent/>" : "";
   const tiedNotationXml =
-    note && (tie?.stop || tie?.start)
-      ? `<notations>${tie.stop ? '<tied type="stop"/>' : ""}${tie.start ? '<tied type="start"/>' : ""}</notations>`
+    note && (tie?.stop || tie?.start || accentXml)
+      ? `<notations>${tie?.stop ? '<tied type="stop"/>' : ""}${tie?.start ? '<tied type="start"/>' : ""}${accentXml ? `<articulations>${accentXml}</articulations>` : ""}</notations>`
       : "";
 
   if (pitches.length === 0) {
@@ -293,10 +323,28 @@ const KIND_XML: Record<ChordQuality, string> = {
   dim: '<kind text="dim">diminished</kind>',
 };
 
-function harmonyXml(chord: ChordSymbol, spelling: Record<number, Spelling>): string {
+// 7th-chord variants of the same three triad qualities — only shown when the
+// caller passes showSeventh (jazz). Mirrors genreStyles.ts's own
+// chordToneStack() seventh-pitch math exactly (`root + (maj ? 11 : 10)`):
+// a "maj" triad there gets a MAJOR 7th (so reads as "major-seventh", not
+// "dominant" — this engine doesn't distinguish tonic-major from
+// dominant-function chords, so every maj triad is voiced/labeled as maj7
+// uniformly), while "min"/"dim" both get a minor 7th above the root, which
+// for a diminished triad is specifically a half-diminished (m7♭5) chord,
+// not a fully-diminished (bb7) one. Kept in sync with that function
+// deliberately — if its seventh math ever changes, this must too, or the
+// printed chord symbol will say something different from what's voiced.
+const KIND_XML_SEVENTH: Record<ChordQuality, string> = {
+  maj: '<kind text="maj7">major-seventh</kind>',
+  min: '<kind text="m7">minor-seventh</kind>',
+  dim: '<kind text="m7b5">half-diminished</kind>',
+};
+
+function harmonyXml(chord: ChordSymbol, spelling: Record<number, Spelling>, showSeventh: boolean): string {
   const { step, alter } = spelling[((chord.root % 12) + 12) % 12];
   const rootXml = `<root-step>${step}</root-step>${alter ? `<root-alter>${alter}</root-alter>` : ""}`;
-  return `<harmony><root>${rootXml}</root>${KIND_XML[chord.quality]}</harmony>`;
+  const kindXml = showSeventh ? KIND_XML_SEVENTH[chord.quality] : KIND_XML[chord.quality];
+  return `<harmony><root>${rootXml}</root>${kindXml}</harmony>`;
 }
 
 function clefXml(clef: "treble" | "bass" | "percussion", isTab: boolean): string {
@@ -386,6 +434,7 @@ function partMeasuresXml(
   pageBreaks?: Set<number>,
   showSwingLabel?: boolean,
   isMuted?: boolean,
+  showSeventhChords?: boolean,
 ): string {
   const isPercussion = part.clef === "percussion";
   const isTab = isTabPart(part.id);
@@ -440,7 +489,7 @@ function partMeasuresXml(
         : systemBreaks?.has(i)
           ? `<print new-system="yes"/>`
           : "";
-      const harmony = chordsPerMeasure?.[i] ? harmonyXml(chordsPerMeasure[i], spelling) : "";
+      const harmony = chordsPerMeasure?.[i] ? harmonyXml(chordsPerMeasure[i], spelling, Boolean(showSeventhChords)) : "";
       const rehearsal = sectionLabelForMeasure?.has(i) ? rehearsalXml(sectionLabelForMeasure.get(i)!) : "";
       // "Swing" at measure 1 of the top staff only, like a real jazz chart —
       // the notation underneath is plain straight eighths (see JAZZ_BAR's
@@ -448,8 +497,9 @@ function partMeasuresXml(
       // (and, on this app's side, playArrangement.ts's swingTime()) to
       // interpret them unevenly rather than spelling that out note-by-note.
       const swing = showSwingLabel && i === 0 ? wordsXml("Swing") : "";
+      const dynamics = i === 0 ? dynamicsXml("mf") : "";
       const secondVoiceXml = hasSecondVoice ? backupXml + (secondMeasures[i]?.join("") ?? "") : "";
-      return `<measure number="${i + 1}">${attrs}${printXml}${rehearsal}${swing}${harmony}${notesXml.join("")}${secondVoiceXml}</measure>`;
+      return `<measure number="${i + 1}">${attrs}${printXml}${rehearsal}${swing}${dynamics}${harmony}${notesXml.join("")}${secondVoiceXml}</measure>`;
     })
     .join("");
 }
@@ -570,7 +620,13 @@ export function arrangementToMusicXml(
       const labels = i === 0 ? sectionLabelForMeasure : undefined;
       const showSwingLabel = i === 0 && arrangement.genre === "jazz";
       const isMuted = mutedPartIds?.has(p.id) ?? false;
-      return `<part id="${p.id}">${partMeasuresXml(p, arrangement.beatsPerBar, measureCount, fifths, spelling, chordsPerMeasure, labels, systemBreaks, pageBreaks, showSwingLabel, isMuted)}</part>`;
+      // Jazz comping (genreStyles.ts's STYLES.jazz.useSeventh) already voices
+      // a 7th on every chord — the printed symbol used to say "C" when a Cmaj7
+      // was actually sounding. Mirrored here rather than threaded from the
+      // engine's own useSeventh flag since the frontend has no access to that
+      // per-genre config; scoped to jazz only like showSwingLabel above.
+      const showSeventhChords = arrangement.genre === "jazz";
+      return `<part id="${p.id}">${partMeasuresXml(p, arrangement.beatsPerBar, measureCount, fifths, spelling, chordsPerMeasure, labels, systemBreaks, pageBreaks, showSwingLabel, isMuted, showSeventhChords)}</part>`;
     })
     .join("");
 

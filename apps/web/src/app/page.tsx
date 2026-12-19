@@ -8,6 +8,7 @@ import { playArrangement, stopPlayback, useCursorSync, PREVIEW_SYNTH_PART_ID } f
 import {
   SongPicker,
   generateRandomMelody,
+  rootChoicesForScale,
   estimateKeyLabel,
   RANDOM_MELODY_STYLES,
   RANDOM_MELODY_SCALES,
@@ -15,6 +16,7 @@ import {
   type RandomMelodyStyle,
   type RandomMelodyScale,
   type RandomMelodyTimeSignature,
+  type RandomMelodyRootChoice,
 } from "@/features/song-picker";
 import type { Melody, Note } from "@/features/piano-roll";
 import { useAppStore } from "@/store/appStore";
@@ -329,6 +331,11 @@ export default function Home() {
   // this makes it explicit instead of relying on chance; later widened to
   // also offer non-diatonic scales (琉球/ジプシー/中国風/etc.) by request.
   const [randomMelodyScale, setRandomMelodyScale] = useState<RandomMelodyScale>("random");
+  // Which tonic (C/D/Eb/...) the same buttons use — user request
+  // (2026-10-05): the scale-TYPE picker above already existed, but there
+  // was no way to also pin which key it lands on, only "random key using
+  // this scale type". "random" keeps the original random-root behavior.
+  const [randomMelodyRoot, setRandomMelodyRoot] = useState<RandomMelodyRootChoice>("random");
   // Time signature for the same buttons — user request (2026-10-03):
   // "拍子も選択できるようにしましょう。4/4しかないけど、2/2とか、3拍子とかも".
   const [randomMelodyTimeSignature, setRandomMelodyTimeSignature] = useState<RandomMelodyTimeSignature>("4/4");
@@ -448,12 +455,38 @@ export default function Home() {
             <select
               id="random-melody-scale"
               value={randomMelodyScale}
-              onChange={(e) => setRandomMelodyScale(e.target.value as RandomMelodyScale)}
+              onChange={(e) => {
+                const nextScale = e.target.value as RandomMelodyScale;
+                setRandomMelodyScale(nextScale);
+                // A root chosen under the old scale may not exist under the
+                // new one (e.g. a moll-only root switching to an exotic
+                // scale's own root pool) — fall back to "random" rather
+                // than silently keeping a now-invalid pitch class around.
+                if (randomMelodyRoot !== "random" && !rootChoicesForScale(nextScale).some((r) => r.id === randomMelodyRoot)) {
+                  setRandomMelodyRoot("random");
+                }
+              }}
               className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
             >
               {RANDOM_MELODY_SCALES.map((scale) => (
                 <option key={scale.id} value={scale.id}>
                   {scale.label}
+                </option>
+              ))}
+            </select>
+            <label htmlFor="random-melody-root" className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              調
+            </label>
+            <select
+              id="random-melody-root"
+              value={randomMelodyRoot}
+              onChange={(e) => setRandomMelodyRoot(e.target.value === "random" ? "random" : Number(e.target.value))}
+              className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
+            >
+              <option value="random">お任せ</option>
+              {rootChoicesForScale(randomMelodyScale).map((root) => (
+                <option key={root.id} value={root.id}>
+                  {root.label}
                 </option>
               ))}
             </select>
@@ -497,7 +530,7 @@ export default function Home() {
                     melody,
                     keyLabel: generatedKeyLabel,
                     fifths: generatedFifths,
-                  } = generateRandomMelody(barCount, randomMelodyStyle, randomMelodyScale, randomMelodyTimeSignature);
+                  } = generateRandomMelody(barCount, randomMelodyStyle, randomMelodyScale, randomMelodyTimeSignature, randomMelodyRoot);
                   const styleLabel = RANDOM_MELODY_STYLES.find((s) => s.id === randomMelodyStyle)?.label ?? "";
                   const tsPreset = RANDOM_MELODY_TIME_SIGNATURES.find((t) => t.id === randomMelodyTimeSignature)!;
                   setSelectedSong({
